@@ -82,7 +82,9 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings["hooks"]["Stop"][0], USERS_SETTINGS["hooks"]["Stop"][0])
         self.assertEqual(settings["hooks"]["Stop"][1],
                          {"hooks": [{"type": "command", "command": COMMAND, "async": True, "timeout": 10}]})
-        self.assertEqual(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash|Agent|Task")
+        self.assertEqual(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash|Agent|Task|AskUserQuestion")
+        # A permission prompt or a question opening is reported for every tool, so its entry has no matcher.
+        self.assertEqual(settings["hooks"]["PermissionRequest"], [settings["hooks"]["Stop"][1]])
         self.assertEqual(add_the_apps_hooks(settings, COMMAND, EVENTS), settings)  # installing again changes nothing
         moved_command = build_forwarder_command("Claude Code", "/other/python", "/code/hook_event_forwarder.py")
         moved_settings = add_the_apps_hooks(settings, moved_command, EVENTS)

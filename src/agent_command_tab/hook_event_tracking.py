@@ -32,8 +32,13 @@ TYPES_OF_A_BACKGROUND_TASK_LEFT_UNCOUNTED = frozenset({"teammate"})
 # Code 2.1.316 and 2.1.317).
 BACKGROUND_SHELL_TASK_TYPE = "shell"
 # The hook events of a tool call starting and finishing (hooks_installer registers both for Claude Code's
-# Bash, Agent and Task); the main agent's, after a Stop, show its turn going on.
+# Bash, Agent and Task, and the finish of its AskUserQuestion); the main agent's, after a Stop, show
+# its turn going on.
 TOOL_EVENT_NAMES = frozenset({"PreToolUse", "PostToolUse"})
+# The hook event of a dialog opening that the agent waits on: a permission prompt, or a question
+# of Claude Code's AskUserQuestion tool. It follows the tool call's PreToolUse by about 0.4 s. No
+# event tells that the dialog was answered No or Esc (checked with Claude Code 2.1.332).
+DIALOG_OPENED_EVENT_NAME = "PermissionRequest"
 # The events after which a turn that failed (StopFailure) no longer counts as the session's last
 # word: a new prompt, a new conversation, or a turn that ended normally. A tool call of the main
 # agent counts too (apply_hook_event).
@@ -147,7 +152,9 @@ def apply_hook_event(hook_state, event):
     that ended on an API error (Claude Code's StopFailure), "last_turn_failed_at": when it did, and
     "last_turn_failure": the kind of error Claude Code names (such as "server_error"), or None,
     both until the session goes on (EVENT_NAMES_THAT_FOLLOW_A_FAILED_TURN, or a tool call of the
-    main agent).
+    main agent). Once a permission prompt or a question opened (DIALOG_OPENED_EVENT_NAME),
+    "last_dialog_opened_at": when the last one did, a subagent's too, since it opens in the
+    agent's tab all the same.
 
     Args:
         hook_state: The state before, or None for the process's first event.
@@ -165,6 +172,8 @@ def apply_hook_event(hook_state, event):
         hook_state["last_turn_end_at"] = event.get("sent_at")
     if event_name in TOOL_EVENT_NAMES and not event.get("agent_id"):
         hook_state["last_main_agent_tool_event_at"] = event.get("sent_at")
+    if event_name == DIALOG_OPENED_EVENT_NAME:
+        hook_state["last_dialog_opened_at"] = event.get("sent_at")
     if event_name in EVENT_NAMES_THAT_FOLLOW_A_FAILED_TURN or (event_name in TOOL_EVENT_NAMES and not event.get("agent_id")):
         for key in ("last_turn_failed_at", "last_turn_failure"):
             hook_state.pop(key, None)
@@ -238,3 +247,41 @@ def find_when_the_hooks_ended_the_turn(hook_state, iterm2_status_change_time):
     if hook_state.get("last_main_agent_tool_event_at") is not None and hook_state["last_main_agent_tool_event_at"] > turn_ended_at:
         return None
     return turn_ended_at
+
+
+def find_status_value_the_hooks_report(hook_state):
+    """Returns (the iTerm2 status value the agent's own hooks give its turn, when they reported
+    it), or (None, None) between turns and for an agent whose hooks reported none of this.
+
+    "working" from the turn's prompt, and from a tool call of the main agent, which shows the
+    turn going on (after a dialog was answered, or after a Stop that another Stop hook blocked);
+    "waiting" from a permission prompt or a question opening (DIALOG_OPENED_EVENT_NAME); each
+    until the turn ends (find_when_the_hooks_ended_the_turn, or its failure on an API error).
+
+    A row goes by it where the terminal's own value is older (DashboardCore.update_session_tracking):
+    the hooks of iTerm2's Claude Code integration are in the default config folder's settings
+    only, so for a session started with another config folder iTerm2 keeps the value the tab
+    last had, whatever its agent does.
+
+    No event tells that a dialog was answered No or Esc, or that a turn was interrupted with
+    Esc (checked with Claude Code 2.1.332). "waiting" then stays until the next prompt, as
+    iTerm2's own does, and what is read of the dialog tells that it was answered
+    (session_status_computation.permission_dialog_was_answered). "working" stays until the next
+    turn's end, unless Claude Code's own report of its session says idle
+    (DashboardCore.claude_code_reports_the_turn_over).
+
+    Args:
+        hook_state: The agent process's apply_hook_event state, or None.
+    """
+    if hook_state is None:
+        return None, None
+    turn_ended_at = max(find_when_the_hooks_ended_the_turn(hook_state, float("-inf")) or float("-inf"),
+                        hook_state.get("last_turn_failed_at") or float("-inf"))
+    turn_went_on_at = max(hook_state.get("last_prompt_at") or float("-inf"),
+                          hook_state.get("last_main_agent_tool_event_at") or float("-inf"))
+    dialog_opened_at = hook_state.get("last_dialog_opened_at") or float("-inf")
+    if dialog_opened_at > max(turn_ended_at, turn_went_on_at):
+        return "waiting", dialog_opened_at
+    if turn_went_on_at > turn_ended_at:
+        return "working", turn_went_on_at
+    return None, None

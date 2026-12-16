@@ -44,11 +44,15 @@ BACKUP_FILE_SUFFIX = ".agent-command-tab-backup"
 # calls after a Stop that another Stop hook blocked tell that the turn goes on, from the start of
 # its first command (PreToolUse; hook_event_tracking.find_when_the_hooks_ended_the_turn). StopFailure
 # is a turn that ended on an API error, which makes the row "error"
-# (hook_event_tracking.hooks_report_the_last_turn_failed).
+# (hook_event_tracking.hooks_report_the_last_turn_failed). PermissionRequest is a permission
+# prompt or a question (the AskUserQuestion tool's) opening, and that tool's PostToolUse the
+# question answered: with the prompts and turn ends they give the turn's state where nothing
+# else does (hook_event_tracking.find_status_value_the_hooks_report), as in a session whose
+# config folder has no hooks of iTerm2's Claude Code integration, so iTerm2's status never changes.
 HOOK_EVENTS_BY_AGENT_TOOL_NAME = {
     "Claude Code": [("SessionStart", None), ("UserPromptSubmit", None), ("Stop", None), ("StopFailure", None),
-                    ("SubagentStop", None), ("SessionEnd", None), ("PreToolUse", "Bash|Agent|Task"),
-                    ("PostToolUse", "Bash|Agent|Task")],
+                    ("SubagentStop", None), ("SessionEnd", None), ("PermissionRequest", None), ("PreToolUse", "Bash|Agent|Task"),
+                    ("PostToolUse", "Bash|Agent|Task|AskUserQuestion")],
 }
 # The agent tools whose hooks only earlier versions added, which the app takes out
 # (take_out_the_hooks_only_earlier_versions_added) and never installs.

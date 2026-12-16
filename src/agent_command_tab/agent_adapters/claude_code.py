@@ -66,9 +66,14 @@ class ClaudeCodeAdapter(AgentToolAdapter):
 
     agent_tool_name = "Claude Code"
     # Every permission dialog asks "Do you want to ...?" ("proceed?", "make this edit to <file>?",
-    # "allow Claude to fetch this content?" in 2.1.303) above an "Esc to cancel" hint.
-    permission_dialog_screen_patterns = (re.compile(r"Do you want to .+\?"), re.compile(r"Esc to cancel"))
-    interrupted_turn_screen_pattern = re.compile(r"Interrupted · What should Claude do instead\?")
+    # "allow Claude to fetch this content?" in 2.1.303) above an "Esc to cancel" hint. A question
+    # (the AskUserQuestion tool's) ends in "Enter to select · ↑/↓ to navigate · Esc to cancel" (2.1.332).
+    permission_dialog_screen_patterns = (re.compile(r"Do you want to .+\?|Enter to select"), re.compile(r"Esc to cancel"))
+    # A permission dialog answered No or Esc leaves the first line; a question cancelled with Esc
+    # leaves the second (2.1.332), and so does its "Chat about this", after which the turn goes on
+    # for the agent's reply and then ends as any other.
+    interrupted_turn_screen_pattern = re.compile(
+        r"Interrupted · What should Claude do instead\?|Declined to answer Claude's questions")
     helper_process_names = frozenset({"caffeinate"})  # keeps the Mac awake while a turn runs
     slash_commands = COMPACT_AND_CLEAR_SLASH_COMMANDS
     # The input box: "❯" and a no-break space, then the input, between two rules of "─".

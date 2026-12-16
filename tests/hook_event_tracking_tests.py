@@ -4,6 +4,7 @@ event, whether its session ended normally, and Claude Code's background shells a
 import unittest
 
 from agent_command_tab.hook_event_tracking import (apply_hook_event, find_agent_process_id_of_hook_event,
+                                                   find_status_value_the_hooks_report,
                                                    find_when_the_hooks_ended_the_turn,
                                                    hooks_report_no_prompt_since_the_agent_started,
                                                    hooks_report_the_last_turn_failed,
@@ -184,6 +185,72 @@ class TurnEndTests(unittest.TestCase):
         hook_state = apply_hook_event(hook_state, make_event_of_process_101_sent_at("PreToolUse", 25.0))
         self.assertIsNone(find_when_the_hooks_ended_the_turn(hook_state, 10.5))
         self.assertEqual(find_when_the_hooks_ended_the_turn(apply_hook_event(hook_state, make_event_of_process_101_sent_at("Stop", 30.0)), 10.5), 30.0)
+
+
+class StatusValueTheHooksReportTests(unittest.TestCase):
+    """The state of a turn as the agent's own hooks tell it: working from its prompt, waiting
+    from a permission prompt or a question opening (PermissionRequest), nothing between turns."""
+
+    def setUp(self):
+        self.prompted = apply_events(make_event_of_process_101_sent_at("UserPromptSubmit", 10.0))
+        # A command that needs permission: its PreToolUse, then the prompt opening.
+        self.permission_prompt_open = apply_events(
+            make_event_of_process_101_sent_at("UserPromptSubmit", 10.0), make_event_of_process_101_sent_at("PreToolUse", 11.0),
+            make_event_of_process_101_sent_at("PermissionRequest", 11.4))
+
+    def test_working_from_the_prompt_until_the_turn_ends(self):
+        self.assertEqual(find_status_value_the_hooks_report(self.prompted), ("working", 10.0))
+        turn_ended = apply_hook_event(self.prompted, make_event_of_process_101_sent_at("Stop", 20.0))
+        self.assertEqual(find_status_value_the_hooks_report(turn_ended), (None, None))
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(turn_ended, make_event_of_process_101_sent_at("UserPromptSubmit", 30.0))), ("working", 30.0))
+        self.assertEqual(find_status_value_the_hooks_report(None), (None, None))
+        # Hooks that reported only a start, or a background agent's events, tell nothing of a turn.
+        self.assertEqual(find_status_value_the_hooks_report(apply_events(
+            make_event_of_process_101_sent_at("SessionStart", 5.0, source="startup"),
+            make_event_of_process_101_sent_at("PreToolUse", 6.0, agent_id="a34"))), (None, None))
+
+    def test_a_tool_call_of_the_main_agent_shows_the_turn_going_on(self):
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(self.prompted, make_event_of_process_101_sent_at("PostToolUse", 15.0))), ("working", 15.0))
+        # After a Stop that another Stop hook blocked, too.
+        hook_state = apply_events(make_event_of_process_101_sent_at("UserPromptSubmit", 10.0), make_event_of_process_101_sent_at("Stop", 20.0),
+                                  make_event_of_process_101_sent_at("PreToolUse", 25.0))
+        self.assertEqual(find_status_value_the_hooks_report(hook_state), ("working", 25.0))
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(hook_state, make_event_of_process_101_sent_at("Stop", 30.0))), (None, None))
+
+    def test_waiting_from_a_dialog_opening_until_a_tool_call_the_next_prompt_or_the_turns_end(self):
+        self.assertEqual(self.permission_prompt_open["last_dialog_opened_at"], 11.4)
+        self.assertEqual(find_status_value_the_hooks_report(self.permission_prompt_open), ("waiting", 11.4))
+        # Approved: the command ran. (A question answered: the PostToolUse of AskUserQuestion.)
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(self.permission_prompt_open, make_event_of_process_101_sent_at("PostToolUse", 40.0))), ("working", 40.0))
+        # Answered No or Esc, which no event tells: it stays until the next prompt.
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(self.permission_prompt_open, make_event_of_process_101_sent_at("UserPromptSubmit", 60.0))), ("working", 60.0))
+        # A tool the hooks report no calls of was approved, and the turn ended.
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(self.permission_prompt_open, make_event_of_process_101_sent_at("Stop", 50.0))), (None, None))
+
+    def test_a_dialog_counts_without_a_prompt_and_whichever_agent_it_is_of(self):
+        # The hooks were installed during the turn, or a background agent asks: the dialog opens in the tab all the same.
+        self.assertEqual(find_status_value_the_hooks_report(apply_events(
+            make_event_of_process_101_sent_at("PermissionRequest", 11.4, agent_id="a34"))), ("waiting", 11.4))
+        # The events are ordered by when they were sent, not by when they arrived: the PreToolUse sent before
+        # the dialog opened doesn't close it.
+        self.assertEqual(find_status_value_the_hooks_report(apply_events(
+            make_event_of_process_101_sent_at("UserPromptSubmit", 10.0), make_event_of_process_101_sent_at("PermissionRequest", 11.4),
+            make_event_of_process_101_sent_at("PreToolUse", 11.0))), ("waiting", 11.4))
+
+    def test_a_turn_that_failed_is_over(self):
+        self.assertEqual(find_status_value_the_hooks_report(
+            apply_hook_event(self.permission_prompt_open, make_event_of_process_101_sent_at("StopFailure", 50.0, error="server_error"))),
+            (None, None))
+
+    def test_a_state_without_a_dialog_has_no_key_for_one(self):
+        # hook_states_store loads only states with every key a first event gives, so those saved before stay loadable.
+        self.assertNotIn("last_dialog_opened_at", self.prompted)
 
 
 class FailedTurnTests(unittest.TestCase):

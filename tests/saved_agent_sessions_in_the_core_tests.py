@@ -139,7 +139,7 @@ class SaveAgentSessionsTests(unittest.TestCase):
         self.assertFalse(action_result.succeeded)
         self.assertEqual(action_result.message,
                          '"aider-tab": aider can\'t resume a saved conversation; '
-                         '"fresh": it has no conversation yet (no message was sent to it); '
+                         '"fresh" is too new. It has no conversation yet; '
                          '"a tab": that tab no longer runs an agent')
         self.assertEqual(action_result.details, {"saved_windows": [{
             "terminal_name": "iTerm2", "terminal_window_id": "w1", "terminal_window_opened_at": None, "name": "my-project",
@@ -182,17 +182,17 @@ class SaveAgentSessionsTests(unittest.TestCase):
         codex_adapter = CodexAdapter()
         self.core.agent_sessions["s1"].update(adapter=codex_adapter, agent_tool_name="Codex")
         del self.core.find_current_conversation_file  # make_core's stand-in: Codex's own lookups find the files below
-        for conversation_files_that_fit_its_process, reason_it_isnt_saved in (
+        for conversation_files_that_fit_its_process, why_it_isnt_saved in (
                 # After Codex's /new and a message, two fit, the newer first.
                 (["/sessions/rollout-2026-11-06T09-00-00-0199a1b2-0000-7000-8000-00000000000b.jsonl",
                   "/sessions/rollout-2026-11-06T08-00-00-0199a1b2-0000-7000-8000-00000000000a.jsonl"],
-                 "it has started more than one conversation, and which one runs now can't be told"),
-                ([], "it has no conversation yet (no message was sent to it)")):
+                 '"planning": it has started more than one conversation, and which one runs now can\'t be told'),
+                ([], '"planning" is too new. It has no conversation yet')):  # no message was sent to it
             with unittest.mock.patch.object(codex_adapter, "find_conversation_files",
                                             return_value=conversation_files_that_fit_its_process):
                 action_result = asyncio.run(self.core.handle_save_agent_sessions(
                     ActionRequest("save_agent_sessions", {"session_ids": ["s1"]})))
-            self.assertEqual(action_result, ActionResult(False, f'"planning": {reason_it_isnt_saved}', details={"saved_windows": []}))
+            self.assertEqual(action_result, ActionResult(False, why_it_isnt_saved, details={"saved_windows": []}))
 
     def test_a_codex_session_is_saved_with_its_own_codex_home_also_the_default(self):
         # The default too, so a CODEX_HOME the launch command sets doesn't take its place on restore.

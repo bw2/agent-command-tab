@@ -65,11 +65,22 @@ class PermissionDialogTests(unittest.TestCase):
         screen = CLAUDE_PERMISSION_PROMPT + ["\x00" * 80] * 50
         self.assertTrue(screen_shows_permission_dialog(screen, ClaudeCodeAdapter.permission_dialog_screen_patterns))
 
+    def test_claude_code_question_dialog(self):
+        # A question of the AskUserQuestion tool has no "Do you want to ...?" line.
+        screen = [" ☐ Color", "", "Do you prefer red or blue?", "", "❯ 1. Red", "     Choose red.", "  2. Blue", "     Choose blue.",
+                  "  3. Type something.", "─" * 60, "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+        self.assertTrue(screen_shows_permission_dialog(screen, ClaudeCodeAdapter.permission_dialog_screen_patterns))
+        answered_screen = ["  ⎿  · Do you prefer red or blue? → Red", "", "⏺ OK", "─" * 60, "❯ "]
+        self.assertFalse(screen_shows_permission_dialog(answered_screen, ClaudeCodeAdapter.permission_dialog_screen_patterns))
+
     def test_counting_interrupted_turn_lines(self):
         pattern = ClaudeCodeAdapter.interrupted_turn_screen_pattern
         screen = ["⏺ Ran 1 shell command", "  ⎿  Interrupted · What should Claude do instead?", "❯ "]
         self.assertEqual(count_lines_matching(screen, pattern), 1)
         self.assertEqual(count_lines_matching(screen, None), 0)
+        # A question cancelled with Esc, which ends the turn too.
+        screen += ["⏺ Declined to answer Claude's questions:", "  ⎿  · Do you prefer red or blue? (Red / Blue)", "❯ "]
+        self.assertEqual(count_lines_matching(screen, pattern), 2)
 
     def test_no_patterns_means_nothing_to_check(self):
         self.assertTrue(screen_shows_permission_dialog(CODEX_LONG_TURN_AT_6_SECONDS, ()))

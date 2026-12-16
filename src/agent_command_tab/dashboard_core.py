@@ -30,6 +30,7 @@ from agent_command_tab.agent_process_tree import (an_agent_program_runs_through_
                                                   read_process_tree_resource_usage)
 from agent_command_tab.hook_event_tracking import (SESSION_START_SOURCES_AFTER_WHICH_THE_CONVERSATION_IS_LOOKED_UP_AGAIN,
                                                    apply_hook_event, find_agent_process_id_of_hook_event,
+                                                   find_status_value_the_hooks_report,
                                                    find_when_the_hooks_ended_the_turn,
                                                    hooks_report_no_prompt_since_the_agent_started,
                                                    hooks_report_the_last_turn_failed,
@@ -117,6 +118,10 @@ ACTIONS_THAT_CHANGE_NOTHING = frozenset({"find_agent_sessions_whose_conversation
 # turn end from the hooks: at a turn's start Claude Code's own report may lag iTerm2's for a moment
 # (DashboardCore.claude_code_reports_the_turn_over).
 SECONDS_BEFORE_CLAUDE_CODES_OWN_IDLE_COUNTS_OVER_WORKING = 10
+# Stands for the tab's title in quotes in the message of an action that failed for one tab, where
+# the message is a sentence about that tab ("<title> is too new. It has no conversation yet")
+# rather than a reason to put after the title and a colon (name_the_tab_in_a_failure_message).
+QUOTED_TAB_TITLE_PLACEHOLDER = "<the tab's title in quotes>"
 FRAME_TOLERANCE_POINTS = 20  # iTerm2 rounds window sizes to whole character cells
 RETRY_DELAY_SECONDS = 1
 CLAUDE_AGENTS_REFRESH_INTERVAL_SECONDS = 60
@@ -310,6 +315,15 @@ async def read_process_details_with_cpu_use(process_id):
     details["memory_bytes"], details["cpu_percent"] = round_memory_and_cpu_use(
         details["memory_bytes"], compute_cpu_percent((first_resource_usage[1], first_read_at), (details["cpu_seconds"], read_at)))
     return details
+
+
+def name_the_tab_in_a_failure_message(quoted_tab_title, message):
+    """Returns the message of an action that failed for one tab with that tab named: its quoted
+    title in place of QUOTED_TAB_TITLE_PLACEHOLDER where the message has it ('"TEJ" is too new. It
+    has no conversation yet'), else before the message, after a colon ('"TEJ": the agent has ended')."""
+    if QUOTED_TAB_TITLE_PLACEHOLDER in message:
+        return message.replace(QUOTED_TAB_TITLE_PLACEHOLDER, quoted_tab_title)
+    return f"{quoted_tab_title}: {message}"
 
 
 def convert_exception_to_action_result(result_or_exception):
@@ -983,8 +997,9 @@ class DashboardCore:
 
     def combine_results_naming_the_tabs_that_failed(self, session_ids, action_results):
         """Returns one ActionResult for an action on several agent sessions, whose message names
-        each tab that failed and why."""
-        failures = [f'"{self.find_tab_title_of_agent_session(session_id) or "a tab"}": {action_result.message}'
+        each tab that failed and why (name_the_tab_in_a_failure_message)."""
+        failures = [name_the_tab_in_a_failure_message(
+                        f'"{self.find_tab_title_of_agent_session(session_id) or "a tab"}"', action_result.message)
                     for session_id, action_result in zip(session_ids, action_results) if not action_result.succeeded]
         return ActionResult(not failures, "; ".join(failures))
 
@@ -1700,7 +1715,8 @@ class DashboardCore:
         """Returns (the agent session's conversation ID, the Claude Code config folder it runs
         with or None for the default, the CODEX_HOME a Codex session runs with or None for other
         tools, "") for Save session and Duplicate, or (None, None, None, why it can't be saved)
-        when it isn't certainly this session's."""
+        when it isn't certainly this session's. The reason follows the tab's title and a colon,
+        or names the tab itself (QUOTED_TAB_TITLE_PLACEHOLDER)."""
         if not agent_session["adapter"].can_resume_conversations:
             return None, None, None, f"{agent_session['agent_tool_name']} can't resume a saved conversation"
         conversation_id, conversation_file, reason_the_conversation_cant_be_told = (
@@ -1708,7 +1724,7 @@ class DashboardCore:
         if reason_the_conversation_cant_be_told:
             return None, None, None, reason_the_conversation_cant_be_told
         if conversation_file is None:
-            return None, None, None, "it has no conversation yet (no message was sent to it)"
+            return None, None, None, f"{QUOTED_TAB_TITLE_PLACEHOLDER} is too new. It has no conversation yet"
         if not conversation_id:  # Codex after /new: more than one conversation file fits its process
             return None, None, None, "it has started more than one conversation, and which one runs now can't be told"
         # The default home too, so a CODEX_HOME the launch command sets doesn't take its place.
@@ -2152,6 +2168,22 @@ class DashboardCore:
                     self.choose_status_value_of_the_tabs_own_agent(
                         session_id, first_session, previous_tracking, status_set_in_iterm2_changed)
                     if terminal_reports_agent_status else (self.read_own_status_value_of_the_tabs_agent(session_id), False))
+                if terminal_reports_agent_status and agent_process_id:
+                    hook_state_of_the_agent = self.hook_state_by_agent_process_id.get(agent_process_id)
+                    status_value_the_hooks_report, hooks_reported_it_at = find_status_value_the_hooks_report(hook_state_of_the_agent)
+                    if status_value_the_hooks_report is not None and hooks_reported_it_at > status_set_in_iterm2_and_since[1]:
+                        # The agent's own hooks reported a prompt, a tool call or a dialog of its turn since
+                        # iTerm2's value last changed: nothing sets that value for this agent (its config
+                        # folder has no hooks of iTerm2's Claude Code integration), or its change isn't in
+                        # yet, and then gives the same state. A value first seen as the app started counts
+                        # as changed then, so what the hooks reported before it doesn't replace it.
+                        first_session["status"] = status_value_the_hooks_report
+                    elif (first_session["status"] is None and self.read_claude_code_status_of_agent_process(agent_process_id) is None
+                          and find_when_the_hooks_ended_the_turn(hook_state_of_the_agent, float("-inf")) is not None):
+                        # Neither iTerm2 nor Claude Code's own report says anything of this agent, and its
+                        # hooks' last word is its turn's end: it waits at its prompt. With a value to go by, the
+                        # end of a turn the hooks started is recorded, and its row isn't "unknown" between turns.
+                        first_session["status"] = "idle"
                 # iTerm2 keeps the value the tab's last agent set until the next one sets its own (a killed
                 # agent's "working"). So the value another agent is first seen with ends no turn, and
                 # neither does the first change from a value iTerm2 held before it was seen: that
