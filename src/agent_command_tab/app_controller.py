@@ -11,19 +11,21 @@ import sys
 import threading
 import time
 
-from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyleWarning, NSApp, NSAppearance,
+from AppKit import (NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyleWarning, NSAlertThirdButtonReturn,
+                    NSApp, NSAppearance,
                     NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSApplicationActivationPolicyAccessory, NSApplicationDidBecomeActiveNotification,
                     NSApplicationDidChangeScreenParametersNotification, NSApplicationDidResignActiveNotification,
                     NSApplicationWillTerminateNotification, NSEvent, NSEventModifierFlagCommand, NSEventModifierFlagShift,
                     NSMakeRect, NSMenu, NSMenuItem, NSModalPanelWindowLevel, NSMouseInRect, NSPasteboard, NSPasteboardTypeString,
                     NSPopoverBehaviorApplicationDefined,
                     NSPopoverBehaviorTransient, NSRunningApplication, NSWorkspace, NSWorkspaceApplicationKey,
-                    NSWorkspaceDidActivateApplicationNotification)
+                    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceWillPowerOffNotification)
 from Foundation import NSNotificationCenter, NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer
 from PyObjCTools import AppHelper
 import objc
 
 from agent_command_tab.agent_process_tree import list_the_process_and_its_ancestor_ids
+from agent_command_tab.agent_sessions_running_lately_store import AGENT_SESSIONS_RUNNING_LATELY_FILE_PATH
 from agent_command_tab.codex_processes_that_shared_their_folder_store import CODEX_PROCESSES_THAT_SHARED_THEIR_FOLDER_FILE_PATH
 from agent_command_tab.command_line import RECONNECT_EXIT_STATUS, SECONDS_TO_WAIT_FOR_ROOM_BACK_BEFORE_EXITING
 from agent_command_tab.dashboard_core_api import ActionRequest
@@ -37,8 +39,9 @@ from agent_command_tab.dashboard_core import DashboardCoreThread
 from agent_command_tab.monitor_assignment import compute_frame_clear_of_area
 from agent_command_tab.pause_records_store import PAUSE_RECORDS_FILE_PATH
 from agent_command_tab.saved_agent_sessions_store import (SAVED_AGENT_SESSIONS_FILE_PATH, choose_saved_windows_to_restore,
-                                                          delete_saved_items, load_saved_windows, merge_saved_windows,
-                                                          rename_saved_session, rename_saved_window, save_saved_windows)
+                                                          delete_saved_items, find_saved_window_key, load_saved_windows,
+                                                          merge_saved_windows, rename_saved_session, rename_saved_window,
+                                                          save_saved_windows)
 from agent_command_tab.settings_store import (SMALLEST_WINDOW_SIZES, build_core_settings,
                                               build_launch_command_by_agent_tool_name, find_installed_agent_tool_names,
                                               find_launch_command, find_launch_command_problem,
@@ -55,7 +58,8 @@ from agent_command_tab.user_interface.list_window import ListWindowController
 from agent_command_tab.user_interface.menu_bar_status_item import MenuBarStatusItemController
 from agent_command_tab.user_interface.popover_container import ListPanelController, build_dropdown_popover
 from agent_command_tab.user_interface.process_and_session_info_alerts import build_process_info_alert, build_session_info_alert
-from agent_command_tab.user_interface.saved_sessions_window import SavedSessionsWindowController, shorten_home_folder
+from agent_command_tab.user_interface.saved_sessions_window import (AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE,
+                                                                    SavedSessionsWindowController, shorten_home_folder)
 from agent_command_tab.user_interface.screen_layout import (compute_list_window_content_rect_for_a_dragged_sidebar,
                                                             convert_rect_to_frame_list, grow_frame_to_smallest_size,
                                                             read_monitors_from_screens)
@@ -64,6 +68,8 @@ from agent_command_tab.user_interface.sidebar_panel import SidebarController
 from agent_command_tab.user_interface.talk_to_each_other_alert import build_talk_to_each_other_alert
 
 SECONDS_TO_SHOW_CONNECTION_PROBLEM_BEFORE_EXITING = 10
+# How many of those sessions the alert that offers to restore them names, before "and N more".
+SESSIONS_THE_OFFER_TO_RESTORE_NAMES = 10
 SECONDS_BEFORE_SAVING_A_MOVED_WINDOWS_FRAME = 0.5
 # A menu that starts agent sessions has the installed agent tools checked again when the last check is this old (list_agent_tool_names).
 SECONDS_BEFORE_THE_INSTALLED_AGENT_TOOLS_ARE_CHECKED_AGAIN = 30
@@ -153,6 +159,62 @@ def yield_activation_to(application):
         NSApp.yieldActivationToApplication_(application)
 
 
+def build_offer_to_restore_text(saved_windows):
+    """Returns (the title, the text) of the alert that offers to restore these saved windows'
+    sessions, which ran when the app last looked and no longer run (after iTerm2 or the Mac
+    stopped, or while the app itself wasn't running), naming at most
+    SESSIONS_THE_OFFER_TO_RESTORE_NAMES of them."""
+    names = [saved_session["name"] or saved_session["conversation_id"]
+             for saved_window in saved_windows for saved_session in saved_window["saved_sessions"]]
+    named_lines = [f"• {name}" for name in names[:SESSIONS_THE_OFFER_TO_RESTORE_NAMES]]
+    if len(names) > SESSIONS_THE_OFFER_TO_RESTORE_NAMES:
+        named_lines.append(f"and {len(names) - SESSIONS_THE_OFFER_TO_RESTORE_NAMES} more")
+    return (f"Restore {len(names)} agent session{'' if len(names) == 1 else 's'} from before?",
+            "They were running when AgentCommandTab last looked, and no longer run:\n\n" + "\n".join(named_lines))
+
+
+class AgentSessionsFromBeforeListOwner:
+    """Keeps the agent sessions from before iTerm2 or the Mac last stopped, as saved windows
+    (saved_agent_sessions_store), which the app offered to restore
+    (AppController.offer_to_restore_agent_sessions_from_before), and owns the window that lists them
+    in place of the app controller, which owns the Saved sessions window. The list lives only in
+    memory: the next offer replaces it, and it is gone when the app quits. Each restored session
+    leaves it; what the window has it do besides goes to the app controller."""
+
+    def __init__(self, app_controller):
+        self.app_controller = app_controller
+        self.saved_windows = []
+
+    def change_saved_windows(self, saved_windows):
+        """Keeps the new list and shows it in the window, which closes once it is empty."""
+        self.saved_windows = saved_windows
+        self.app_controller.agent_sessions_from_before_window_controller.show_saved_windows(saved_windows)
+
+    def restore_saved_agent_sessions(self, window_keys, conversation_ids):
+        self.app_controller.restore_agent_sessions(
+            choose_saved_windows_to_restore(self.saved_windows, window_keys, conversation_ids),
+            lambda restored_conversation_ids: self.change_saved_windows(
+                delete_saved_items(self.saved_windows, set(), restored_conversation_ids)))
+
+    def delete_saved_items(self, window_keys, conversation_ids):
+        self.change_saved_windows(delete_saved_items(self.saved_windows, window_keys, conversation_ids))
+
+    def rename_saved_window(self, window_key, new_name):
+        self.change_saved_windows(rename_saved_window(self.saved_windows, window_key, new_name))
+
+    def rename_saved_session(self, conversation_id, new_name):
+        self.change_saved_windows(rename_saved_session(self.saved_windows, conversation_id, new_name))
+
+    def find_saved_agent_sessions_whose_conversations_contain(self, text, is_case_sensitive, on_answer):
+        self.app_controller.find_conversations_of_saved_windows_that_contain(self.saved_windows, text, is_case_sensitive, on_answer)
+
+    def search_is_case_sensitive_chosen(self, search_is_case_sensitive):
+        self.app_controller.search_is_case_sensitive_chosen(search_is_case_sensitive)
+
+    def window_frame_changed(self, setting_name, frame):
+        self.app_controller.window_frame_changed(setting_name, frame)
+
+
 class AppController(NSObject):
     """Owns the views, the settings and the connection thread."""
 
@@ -199,6 +261,10 @@ class AppController(NSObject):
             list_controller.defers_rebuilding_while_hidden = True
         self.settings_window_controller = SettingsWindowController.alloc().initWithOwner_(self)
         self.saved_sessions_window_controller = SavedSessionsWindowController.alloc().initWithOwner_(self)
+        self.agent_sessions_from_before_list_owner = AgentSessionsFromBeforeListOwner(self)
+        self.agent_sessions_from_before_window_controller = SavedSessionsWindowController.alloc().initWithOwner_(
+            self.agent_sessions_from_before_list_owner)
+        self.agent_sessions_from_before_window_controller.window_title = AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE
         # Calls back on the key filter's own thread.
         self.global_shortcut_key_filter = GlobalShortcutKeyFilter(lambda: AppHelper.callAfter(self.global_shortcut_pressed))
         self.connection_thread = DashboardCoreThread(self.receive_snapshot_on_background_thread,
@@ -209,7 +275,10 @@ class AppController(NSObject):
                                                      report_terminal_problem=self.receive_terminal_problem_on_background_thread,
                                                      codex_processes_that_shared_their_folder_file_path=(
                                                          CODEX_PROCESSES_THAT_SHARED_THEIR_FOLDER_FILE_PATH),
-                                                     ask_the_app_to_show_a_tab=self.receive_request_to_show_a_tab_on_background_thread)
+                                                     ask_the_app_to_show_a_tab=self.receive_request_to_show_a_tab_on_background_thread,
+                                                     agent_sessions_running_lately_file_path=AGENT_SESSIONS_RUNNING_LATELY_FILE_PATH,
+                                                     offer_to_restore_agent_sessions=(
+                                                         self.receive_offer_to_restore_agent_sessions_on_background_thread))
         self.note_application_unless_it_is_the_dashboard(NSWorkspace.sharedWorkspace().frontmostApplication())
         notification_center = NSNotificationCenter.defaultCenter()
         for notification_name, selector_name in (
@@ -220,6 +289,8 @@ class AppController(NSObject):
             notification_center.addObserver_selector_name_object_(self, selector_name, notification_name, None)
         NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
             self, "anotherApplicationBecameActive:", NSWorkspaceDidActivateApplicationNotification, None)
+        NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
+            self, "macWillPowerOff:", NSWorkspaceWillPowerOffNotification, None)
         return self
 
     @objc.python_method
@@ -276,6 +347,10 @@ class AppController(NSObject):
     @objc.python_method
     def receive_request_to_show_a_tab_on_background_thread(self, session_id):
         AppHelper.callAfter(self.show_tab_the_core_asked_for, session_id)
+
+    @objc.python_method
+    def receive_offer_to_restore_agent_sessions_on_background_thread(self, saved_windows):
+        AppHelper.callAfter(self.offer_to_restore_agent_sessions_from_before, saved_windows)
 
     @objc.python_method
     def show_tab_the_core_asked_for(self, session_id):
@@ -679,7 +754,7 @@ class AppController(NSObject):
         the settings window that a click on the icon closed), the last other active app stands
         in; a settings window, Saved sessions window or list window still open gets the keyboard back."""
         if (application is not None and application.processIdentifier() == os.getpid()
-                and not self.settings_window_controller.is_open() and not self.saved_sessions_window_controller.is_open()
+                and not any(window_controller.is_open() for window_controller in self.list_settings_and_saved_sessions_window_controllers())
                 and not self.list_window_controller.window.isVisible()):
             application = self.last_other_active_application
         self.application_in_front_before_dropdown = application
@@ -936,10 +1011,16 @@ class AppController(NSObject):
         """Asks the core which saved sessions' conversations hold the text (the Saved sessions
         window's search box); on_answer(their conversation IDs, or None when the core couldn't
         answer) runs on the main thread."""
+        self.find_conversations_of_saved_windows_that_contain(self.saved_windows, text, is_case_sensitive, on_answer)
+
+    @objc.python_method
+    def find_conversations_of_saved_windows_that_contain(self, saved_windows, text, is_case_sensitive, on_answer):
+        """Asks the core which of these saved windows' sessions have a conversation that holds the
+        text; on_answer(their conversation IDs, or None when the core couldn't answer) runs on the main thread."""
         self.ask_the_core_which_conversations_contain(
             ActionRequest("find_saved_agent_sessions_whose_conversations_contain", None, {
                 "text": text, "is_case_sensitive": is_case_sensitive,
-                "saved_sessions": [saved_session for saved_window in self.saved_windows
+                "saved_sessions": [saved_session for saved_window in saved_windows
                                    for saved_session in saved_window["saved_sessions"]]}), "conversation_ids", on_answer)
 
     @objc.python_method
@@ -1047,6 +1128,45 @@ class AppController(NSObject):
         self.place_the_settings_and_saved_sessions_windows_above_the_lists(self.popover.isShown())
 
     @objc.python_method
+    def has_agent_sessions_from_before(self):
+        """Whether any agent sessions from before iTerm2 or the Mac last stopped are still listed,
+        which puts AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE in the menu bar icon's menu."""
+        return bool(self.agent_sessions_from_before_list_owner.saved_windows)
+
+    @objc.python_method
+    def open_window_of_agent_sessions_from_before(self):
+        """Opens the window that lists the agent sessions from before iTerm2 or the Mac last
+        stopped ("Choose…" in the alert that offers to restore them, and the menu bar icon's
+        menu), placed as the Saved sessions window is."""
+        controller = self.agent_sessions_from_before_window_controller
+        controller.show(self.agent_sessions_from_before_list_owner.saved_windows, self.settings["saved_sessions_window_frame"])
+        self.move_window_clear_of_the_sidebar(controller)
+        self.place_the_settings_and_saved_sessions_windows_above_the_lists(self.popover.isShown())
+
+    @objc.python_method
+    def offer_to_restore_agent_sessions_from_before(self, saved_windows):
+        """Asks whether to restore the agent sessions that ran before iTerm2 or the Mac last
+        stopped, which the core found in its record (DashboardCore.keep_the_record_of_agent_sessions_running_lately):
+        Restore All resumes them all at once, Choose… opens the window that lists them, and Don't
+        Restore (or Esc) forgets them. They replace the sessions an earlier offer left."""
+        self.agent_sessions_from_before_list_owner.change_saved_windows(saved_windows)
+        title, text = build_offer_to_restore_text(saved_windows)
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_(title)
+        alert.setInformativeText_(text)
+        alert.addButtonWithTitle_("Restore All")  # the first button is the default and sits rightmost
+        alert.addButtonWithTitle_("Choose…")
+        alert.addButtonWithTitle_("Don't Restore").setKeyEquivalent_("\x1b")
+        answer = self.run_alert_in_front(alert)
+        if answer == NSAlertFirstButtonReturn:
+            self.agent_sessions_from_before_list_owner.restore_saved_agent_sessions(
+                {find_saved_window_key(saved_window) for saved_window in saved_windows}, set())
+        elif answer == NSAlertSecondButtonReturn:
+            self.open_window_of_agent_sessions_from_before()
+        elif answer == NSAlertThirdButtonReturn:
+            self.agent_sessions_from_before_list_owner.change_saved_windows([])
+
+    @objc.python_method
     def save_agent_sessions(self, session_ids):
         """Saves these agent sessions' conversations (a row's "Save session" or "Save sessions"):
         the core works out each one's conversation; those it found are added to the saved list,
@@ -1098,13 +1218,23 @@ class AppController(NSObject):
         agents started, so that alert comes later: when it takes the keyboard from another app
         (the terminal showing that tab, unless the user went elsewhere since), that app gets it
         back once the alert is answered."""
-        saved_windows_to_restore = choose_saved_windows_to_restore(self.saved_windows, window_keys, conversation_ids)
+        self.restore_agent_sessions(
+            choose_saved_windows_to_restore(self.saved_windows, window_keys, conversation_ids),
+            lambda restored_conversation_ids: self.change_saved_windows(
+                delete_saved_items(self.saved_windows, set(), restored_conversation_ids)))
+
+    @objc.python_method
+    def restore_agent_sessions(self, saved_windows_to_restore, take_the_restored_sessions_out):
+        """Asks the core to resume these saved windows' sessions, as restore_saved_agent_sessions
+        tells, for the Saved sessions window and for the sessions from before iTerm2 or the Mac
+        last stopped; take_the_restored_sessions_out(the conversation IDs of those resumed) runs
+        on the main thread once the core has answered, when it resumed any."""
         saved_session_count = sum(len(saved_window["saved_sessions"]) for saved_window in saved_windows_to_restore)
 
         def take_the_restored_sessions_out_of_the_list_and_name_those_that_failed(action_result):
             restored_conversation_ids = set((action_result.details or {}).get("restored_conversation_ids") or [])
             if restored_conversation_ids:
-                self.change_saved_windows(delete_saved_items(self.saved_windows, set(), restored_conversation_ids))
+                take_the_restored_sessions_out(restored_conversation_ids)
             if not action_result.succeeded:
                 another_application_has_the_keyboard = not NSApp.isActive()
                 self.report_action_failure(
@@ -1158,8 +1288,15 @@ class AppController(NSObject):
         list_window = self.list_window_controller.window
         if list_window.isVisible() and self.settings["list_window_is_always_on_top"]:
             window_levels.append(list_window.level())
-        for window_controller in (self.settings_window_controller, self.saved_sessions_window_controller):
+        for window_controller in self.list_settings_and_saved_sessions_window_controllers():
             window_controller.set_window_level(max(window_levels) if window_levels else None)
+
+    @objc.python_method
+    def list_settings_and_saved_sessions_window_controllers(self):
+        """Returns the controllers of the settings window, the Saved sessions window and the window
+        of the agent sessions from before iTerm2 or the Mac last stopped, which the app places alike."""
+        return (self.settings_window_controller, self.saved_sessions_window_controller,
+                self.agent_sessions_from_before_window_controller)
 
     # ----- settings -----
 
@@ -1203,7 +1340,7 @@ class AppController(NSObject):
         self.apply_settings_to_the_core_and_every_list(new_settings, sidebar_settings_changed=sidebar_may_have_moved)
         self.settings_window_controller.reflect_settings(new_settings)
         if sidebar_may_have_moved:  # a sidebar widened at its edge or in the window would cover them
-            for window_controller in (self.settings_window_controller, self.saved_sessions_window_controller):
+            for window_controller in self.list_settings_and_saved_sessions_window_controllers():
                 if window_controller.is_open():
                     self.move_window_clear_of_the_sidebar(window_controller)
         # Also with the settings window closed: an open Saved sessions window stays above a list
@@ -1290,6 +1427,7 @@ class AppController(NSObject):
             list_panel_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
             list_panel_controller.list_controller.set_shown_columns(settings["shown_columns"])
         self.saved_sessions_window_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
+        self.agent_sessions_from_before_window_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
 
     @objc.python_method
     def reserve_screen_area(self, reserved_area):
@@ -1369,6 +1507,11 @@ class AppController(NSObject):
         sys.stdout.flush()  # os._exit skips it, losing the last lines of the log
         os._exit(0)
 
+    def macWillPowerOff_(self, notification):
+        """macOS is about to restart, shut down or log out, and quits iTerm2 before this app: the
+        record of the agent sessions running lately stays as it is now, for the offer to restore them."""
+        self.connection_thread.send_the_mac_will_power_off()
+
     def applicationWillTerminate_(self, notification):
         # For example after Ctrl+C in the terminal that started the app, or at logout.
         self.save_settings_before_exiting()
@@ -1379,7 +1522,7 @@ class AppController(NSObject):
         """Saves a launch command or width being typed in the settings window (its field saves it
         as its editing ends), a name being typed in the Saved sessions window, and a moved
         window's frame waiting to be saved."""
-        for window_controller in (self.settings_window_controller, self.saved_sessions_window_controller):
+        for window_controller in self.list_settings_and_saved_sessions_window_controllers():
             if window_controller.window is not None:
                 window_controller.window.makeFirstResponder_(None)
         self.save_settings_if_scheduled()

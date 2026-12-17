@@ -71,6 +71,11 @@ from agent_command_tab.docked_window_frames_store import (adopt_records_of_resto
 from agent_command_tab.monitor_assignment import (SMALLEST_WINDOW_WIDTH_BESIDE_A_DOCKED_SIDEBAR, compute_frame_clear_of_area,
                                                   compute_overlap_area, frames_are_within_tolerance)
 from agent_command_tab.saved_agent_sessions_store import build_saved_session, build_saved_window
+from agent_command_tab.agent_sessions_running_lately_store import (build_record_entry, choose_record_entries_to_offer,
+                                                                   group_record_entries_into_saved_windows,
+                                                                   load_record_of_agent_sessions_running_lately,
+                                                                   save_record_of_agent_sessions_running_lately,
+                                                                   update_record_entries)
 from agent_command_tab.screen_readings import count_lines_matching, screen_shows_permission_dialog
 from agent_command_tab.session_status_computation import (CLAUDE_CODE_SESSION_STATUSES_TO_ITERM2_STATUS_VALUES,
                                                           STATES_OF_A_TURN_UNDER_WAY, STATES_OF_AN_AGENT_THAT_TAKES_TEXT_AT_ITS_PROMPT,
@@ -154,6 +159,14 @@ KEYS_THAT_CLEAR_THE_SHELLS_LINE = "\x05\x15"
 # Claude Code and Codex start within a few seconds.
 SECONDS_A_RESTORED_AGENT_HAS_TO_START = 15
 SECONDS_BETWEEN_CHECKS_FOR_A_RESTORED_AGENT = 1
+# How often the record of the agent sessions running lately (agent_sessions_running_lately_store) is
+# brought up to date: a session started less than this before the Mac stops may be missing from it.
+# Agents that all end between two updates count as ending at once (update_record_entries), as
+# iTerm2's agents do when it quits, over a few seconds.
+SECONDS_BETWEEN_UPDATES_OF_THE_RECORD_OF_AGENT_SESSIONS_RUNNING_LATELY = 30
+# How often the core looks whether every terminal that runs is connected, before it offers to
+# restore the agent sessions of the record that no longer run.
+SECONDS_BETWEEN_CHECKS_FOR_THE_TERMINALS_TO_CONNECT = 1
 # How long a restore waits for a gather to list the last tab it typed a command into, to have it
 # brought to the front, and how often it looks: a gather lists a new tab a fraction of a second
 # after it opens.
@@ -444,17 +457,32 @@ class DashboardCore:
             the core wants brought to the front (the last tab of a restore): the app then sends
             focus_agent_session for it, as for Return on its row, since only the app can first
             hand macOS's activation over to the terminal (AppController.submit_action).
+        agent_sessions_running_lately_file_path: Where the record of the agent sessions running
+            lately is kept (agent_sessions_running_lately_store); None keeps no record and makes no offer.
+        offer_to_restore_agent_sessions: Called on the background thread, at most once, with saved
+            windows (saved_agent_sessions_store) of the record's agent sessions that no longer run,
+            once every terminal that runs is connected and gathered
+            (keep_the_record_of_agent_sessions_running_lately): the app then offers to restore them.
     """
 
     def __init__(self, publish_snapshot, report_connection_lost, verbose=False, docked_window_frames_file_path=None,
                  pause_records_file_path=None, pause_record_by_tab_and_agent_to_start_with=None, hook_events_socket_path=None,
                  hook_states_file_path=None, started_at_and_hook_state_by_agent_process_id_to_start_with=None,
                  report_terminal_problem=None, codex_processes_that_shared_their_folder_file_path=None,
-                 started_at_by_codex_process_id_that_shared_its_folder_to_start_with=None, ask_the_app_to_show_a_tab=None):
+                 started_at_by_codex_process_id_that_shared_its_folder_to_start_with=None, ask_the_app_to_show_a_tab=None,
+                 agent_sessions_running_lately_file_path=None, offer_to_restore_agent_sessions=None):
         self.publish_snapshot = publish_snapshot
         self.report_connection_lost = report_connection_lost
         self.report_terminal_problem = report_terminal_problem or (lambda message: None)
         self.ask_the_app_to_show_a_tab = ask_the_app_to_show_a_tab or (lambda session_id: None)
+        self.agent_sessions_running_lately_file_path = agent_sessions_running_lately_file_path
+        self.offer_to_restore_agent_sessions = offer_to_restore_agent_sessions or (lambda saved_windows: None)
+        # freeze_the_record_of_agent_sessions_running_lately's: whether the record is frozen, and the
+        # agent processes (process ID, start time) that ran at its last update before the freeze,
+        # or None while it hasn't had one; and those that ran at the record's last update.
+        self.record_of_agent_sessions_running_lately_is_frozen = False
+        self.agent_processes_running_when_the_record_froze = None
+        self.agent_processes_running_at_the_last_record_update = None
         self.verbose = verbose
         # The terminals, in the order their windows are listed.
         self.terminal_backends = [
@@ -573,6 +601,7 @@ class DashboardCore:
         # show a tmux client (find_session_id_in_front).
         self.last_other_active_application_process_id = None
         self.last_published_snapshot_without_time = None
+        self.gathers_finished = 0  # regather_and_publish's, counted so a task can wait for the next one
         self.snapshot_needed = asyncio.Event()
         self.regather_needed = asyncio.Event()
         self.screen_check_needed = asyncio.Event()
@@ -1737,32 +1766,16 @@ class DashboardCore:
         (saved_agent_sessions_store), in the list's order, with every session it could save, also
         when it couldn't save others, which its message names with the reason."""
         session_ids = action_request.target["session_ids"]
-        snapshot = self.last_published_snapshot_without_time
-        action_result_by_session_id = {}
-        saved_sessions_by_window_id = {}
-        window_entry_by_window_id = {}
-        saved_at = time.time()
-        for _, window_entry, agent_session_entry in (iterate_agent_session_entries(snapshot) if snapshot is not None else ()):
-            session_id = agent_session_entry.session_id
-            if session_id not in session_ids:
-                continue
-            agent_session = self.agent_sessions.get(session_id)
-            if agent_session is None or not agent_session["process_id"] or agent_session_entry.status == "exited":
-                action_result_by_session_id[session_id] = ActionResult(False, "the agent has ended")
-                continue
-            conversation_id, claude_config_folder, codex_home_folder, reason_it_cant_be_saved = \
-                await self.find_conversation_to_save_or_copy(session_id, agent_session)
-            if reason_it_cant_be_saved:
-                action_result_by_session_id[session_id] = ActionResult(False, reason_it_cant_be_saved)
-                continue
-            window_entry_by_window_id[window_entry.window_id] = window_entry
-            saved_sessions_by_window_id.setdefault(window_entry.window_id, []).append(build_saved_session(
-                agent_session_entry, agent_session["working_folder"] or agent_session_entry.working_folder, conversation_id,
-                claude_config_folder, saved_at, codex_home_folder))
-            action_result_by_session_id[session_id] = ActionResult(True)
+        window_entries_agent_process_ids_and_saved_sessions, action_result_by_session_id = \
+            await self.find_saved_sessions_of_agent_sessions(session_ids, time.time())
         combined_result = self.combine_results_naming_the_tabs_that_failed(session_ids, [
             action_result_by_session_id.get(session_id, ActionResult(False, "that tab no longer runs an agent"))
             for session_id in session_ids])
+        saved_sessions_by_window_id = {}
+        window_entry_by_window_id = {}
+        for window_entry, _, saved_session in window_entries_agent_process_ids_and_saved_sessions:
+            window_entry_by_window_id[window_entry.window_id] = window_entry
+            saved_sessions_by_window_id.setdefault(window_entry.window_id, []).append(saved_session)
         saved_windows = []
         for window_id, saved_sessions in saved_sessions_by_window_id.items():
             window_entry = window_entry_by_window_id[window_id]
@@ -1774,15 +1787,48 @@ class DashboardCore:
                     window_entry = window_entry._replace(frame=await terminal_backend.read_window_frame(window_id))
                 except TerminalRequestFailed:  # closed meanwhile: the snapshot's will do
                     pass
-                # A window narrowed for the docked sidebar is saved with its own frame, which a
-                # restore then narrows again only while the sidebar is docked.
-                original_frame, frame_that_was_set = self.frames_before_making_room_by_window_id.get(window_id, (None, None))
-                if frame_that_was_set is not None and frames_are_within_tolerance(
-                        window_entry.frame, frame_that_was_set, FRAME_TOLERANCE_POINTS):
-                    window_entry = window_entry._replace(frame=tuple(original_frame))
-            saved_windows.append(build_saved_window(window_entry, saved_sessions,
-                                                    terminal_backend.find_when_the_window_was_opened(window_id)))
+            saved_windows.append(self.build_saved_window_of_window_entry(window_entry, saved_sessions))
         return combined_result._replace(details={"saved_windows": saved_windows})
+
+    async def find_saved_sessions_of_agent_sessions(self, session_ids, saved_at):
+        """Works out the conversation of each of these agent sessions that the last snapshot lists
+        (find_conversation_to_save_or_copy), for Save session and the record of the agent sessions
+        running lately. Returns ([(its window's WindowEntry, its agent process ID, its saved session),
+        ...] in the list's order for each it could save, {session ID: ActionResult} for each the
+        snapshot lists, failed with the reason for each it couldn't save)."""
+        snapshot = self.last_published_snapshot_without_time
+        window_entries_agent_process_ids_and_saved_sessions = []
+        action_result_by_session_id = {}
+        for _, window_entry, agent_session_entry in (iterate_agent_session_entries(snapshot) if snapshot is not None else ()):
+            session_id = agent_session_entry.session_id
+            if session_id not in session_ids:
+                continue
+            agent_session = self.agent_sessions.get(session_id)
+            if agent_session is None or not agent_session["process_id"] or agent_session_entry.status == "exited":
+                action_result_by_session_id[session_id] = ActionResult(False, "the agent has ended")
+                continue
+            agent_process_id = agent_session["process_id"]
+            conversation_id, claude_config_folder, codex_home_folder, reason_it_cant_be_saved = \
+                await self.find_conversation_to_save_or_copy(session_id, agent_session)
+            if reason_it_cant_be_saved:
+                action_result_by_session_id[session_id] = ActionResult(False, reason_it_cant_be_saved)
+                continue
+            window_entries_agent_process_ids_and_saved_sessions.append((window_entry, agent_process_id, build_saved_session(
+                agent_session_entry, agent_session["working_folder"] or agent_session_entry.working_folder, conversation_id,
+                claude_config_folder, saved_at, codex_home_folder)))
+            action_result_by_session_id[session_id] = ActionResult(True)
+        return window_entries_agent_process_ids_and_saved_sessions, action_result_by_session_id
+
+    def build_saved_window_of_window_entry(self, window_entry, saved_sessions):
+        """Returns the saved window (saved_agent_sessions_store) of a list's WindowEntry with these
+        saved sessions. A window narrowed for the docked sidebar is saved with its own frame, which
+        a restore then narrows again only while the sidebar is docked."""
+        terminal_backend = self.terminal_backend_by_name[window_entry.terminal_name]
+        original_frame, frame_that_was_set = self.frames_before_making_room_by_window_id.get(window_entry.window_id, (None, None))
+        if (terminal_backend.windows_have_frames and frame_that_was_set is not None
+                and frames_are_within_tolerance(window_entry.frame, frame_that_was_set, FRAME_TOLERANCE_POINTS)):
+            window_entry = window_entry._replace(frame=tuple(original_frame))
+        return build_saved_window(window_entry, saved_sessions, terminal_backend.find_when_the_window_was_opened(window_entry.window_id))
 
     async def list_conversation_ids_running_now(self):
         """Returns the conversation IDs of the agent sessions that run now, from their tools, so
@@ -2040,6 +2086,92 @@ class DashboardCore:
             await terminal_backend.set_window_frame(window_id, tuple(frame))
         except TerminalRequestFailed as error:
             print(f"a restored window didn't get its saved frame: {error}", file=sys.stderr)
+
+    # ----- the record of the agent sessions running lately, and the offer to restore them -----
+
+    async def keep_the_record_of_agent_sessions_running_lately(self):
+        """Offers to restore the agent sessions of the record (agent_sessions_running_lately_store)
+        that no longer run, once every terminal that runs is connected and gathered: after the Mac
+        restarted, or iTerm2 quit or crashed, which ends this core too, so the next one makes the
+        offer. Then brings the record up to date every
+        SECONDS_BETWEEN_UPDATES_OF_THE_RECORD_OF_AGENT_SESSIONS_RUNNING_LATELY (update_record_entries),
+        writing its file when it changed. The sessions offered leave the record at once, so each is
+        offered only once. Nothing is written before the offer, so a core that waits
+        for iTerm2 to start keeps the record as it was, nor while the record is frozen
+        (freeze_the_record_of_agent_sessions_running_lately). A failure is printed and never ends the core."""
+        file_path = self.agent_sessions_running_lately_file_path
+        entries = load_record_of_agent_sessions_running_lately(file_path)
+        await self.wait_for_a_gather_of_every_terminal_that_runs(
+            must_include_iterm2=any(entry["window"]["terminal_name"] == "iTerm2" for entry in entries))
+        try:
+            entries_to_offer = choose_record_entries_to_offer(
+                entries, process_still_runs_since, await self.list_conversation_ids_running_now())
+            if entries_to_offer:
+                self.offer_to_restore_agent_sessions(group_record_entries_into_saved_windows(entries_to_offer))
+                # The offer is made once: the app's list holds them now, and Don't Restore forgets them.
+                entries = [entry for entry in entries if entry not in entries_to_offer]
+                save_record_of_agent_sessions_running_lately(file_path, entries)
+        except Exception as error:
+            print(f"the agent sessions from before couldn't be offered: {error!r}", file=sys.stderr)
+        while True:
+            try:
+                entries_running_now, agent_processes_running_now = await self.find_record_entries_of_the_agent_sessions_running_now()
+                if self.record_of_agent_sessions_running_lately_is_frozen:
+                    if self.agent_processes_running_when_the_record_froze is None:  # frozen before the record's first update
+                        self.agent_processes_running_when_the_record_froze = agent_processes_running_now
+                    elif agent_processes_running_now - self.agent_processes_running_when_the_record_froze:
+                        self.record_of_agent_sessions_running_lately_is_frozen = False  # the restart was called off
+                self.agent_processes_running_at_the_last_record_update = agent_processes_running_now
+                if not self.record_of_agent_sessions_running_lately_is_frozen:
+                    updated_entries = update_record_entries(entries, entries_running_now, agent_processes_running_now)
+                    if updated_entries != entries:
+                        save_record_of_agent_sessions_running_lately(file_path, updated_entries)
+                    entries = updated_entries
+            except Exception as error:  # an unwritable file keeps the entries in memory, to write at the next change
+                print(f"the record of the agent sessions running lately couldn't be updated: {error!r}", file=sys.stderr)
+            await asyncio.sleep(SECONDS_BETWEEN_UPDATES_OF_THE_RECORD_OF_AGENT_SESSIONS_RUNNING_LATELY)
+
+    def freeze_the_record_of_agent_sessions_running_lately(self):
+        """Stops the updates of the record of the agent sessions running lately: macOS is about to
+        restart, shut down or log out, and quits iTerm2 first, whose agents then end one by one. An
+        agent process that didn't run at the record's last update before the freeze ends it (the
+        restart was called off: macOS says nothing when another app refuses to quit); agents the
+        record can't hold (no conversation yet, a tool that can't resume) count too, so one that
+        already ran doesn't end it."""
+        self.record_of_agent_sessions_running_lately_is_frozen = True
+        self.agent_processes_running_when_the_record_froze = self.agent_processes_running_at_the_last_record_update
+
+    async def wait_for_a_gather_of_every_terminal_that_runs(self, must_include_iterm2):
+        """Returns after a gather that followed the moment at least one terminal was connected,
+        iTerm2 among them when must_include_iterm2 (the record names iTerm2 sessions: a tmux server
+        may run while iTerm2 hasn't started again yet, and the iTerm2 tabs that come back then take
+        their sessions), and every terminal that runs was: iTerm2 restarting after a reboot runs a
+        while before the connection is made, and the tabs it opens again are then listed."""
+        while not (any(terminal_backend.is_connected() for terminal_backend in self.terminal_backends)
+                   and all(terminal_backend.is_connected() or not terminal_backend.terminal_runs()
+                           for terminal_backend in self.terminal_backends)
+                   and (not must_include_iterm2 or self.terminal_backend_by_name["iTerm2"].is_connected())):
+            await asyncio.sleep(SECONDS_BETWEEN_CHECKS_FOR_THE_TERMINALS_TO_CONNECT)
+        gathers_finished_before = self.gathers_finished
+        while self.gathers_finished == gathers_finished_before:
+            self.regather_needed.set()  # publish_when_needed gathers while this waits
+            await asyncio.sleep(SECONDS_BETWEEN_CHECKS_FOR_THE_TERMINALS_TO_CONNECT)
+
+    async def find_record_entries_of_the_agent_sessions_running_now(self):
+        """Returns (an entry of the record (build_record_entry) for each agent session the last
+        snapshot lists whose conversation is found, in the list's order, (process ID, start time)
+        of every agent process that runs now)."""
+        agent_process_ids = {agent_session["process_id"] for agent_session in self.agent_sessions.values() if agent_session["process_id"]}
+        window_entries_agent_process_ids_and_saved_sessions, _ = await self.find_saved_sessions_of_agent_sessions(
+            set(self.agent_sessions), time.time())
+        started_at_by_process_id = read_start_times_of_the_processes_still_running(
+            agent_process_ids | {agent_process_id for _, agent_process_id, _ in window_entries_agent_process_ids_and_saved_sessions})
+        entries_running_now = [
+            build_record_entry(self.build_saved_window_of_window_entry(window_entry, []), saved_session, agent_process_id,
+                               started_at_by_process_id[agent_process_id])
+            for window_entry, agent_process_id, saved_session in window_entries_agent_process_ids_and_saved_sessions
+            if agent_process_id in started_at_by_process_id]
+        return entries_running_now, set(started_at_by_process_id.items())
 
     async def handle_close_window(self, action_request):
         terminal_backend = self.find_terminal_backend_of(window_id=action_request.target["window_id"])
@@ -2439,6 +2571,7 @@ class DashboardCore:
         self.gathered_windows = await self.gather_every_terminals_windows()
         await self.make_room_for_reserved_area()  # a new or moved window may reach under a docked sidebar
         self.publish_snapshot_if_changed()
+        self.gathers_finished += 1
         process_ids_not_asked_about = self.list_claude_code_process_ids() - self.process_ids_asked_about_in_claude_agents
         if self.claude_command_path and process_ids_not_asked_about and not self.claude_agents_refresh_is_running:
             self.process_ids_asked_about_in_claude_agents |= process_ids_not_asked_about
@@ -3478,6 +3611,8 @@ class DashboardCore:
             coroutines.append(self.refresh_claude_agents_periodically())
         if self.hook_events_socket_path:
             coroutines.append(self.listen_for_hook_events())
+        if self.agent_sessions_running_lately_file_path:
+            coroutines.append(self.keep_the_record_of_agent_sessions_running_lately())
         self.regather_needed.set()  # the first snapshot, with whatever terminals run by then
         background_tasks = [asyncio.ensure_future(coroutine) for coroutine in coroutines]
         done_tasks, _ = await asyncio.wait(background_tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -3556,3 +3691,9 @@ class DashboardCoreThread(threading.Thread):
         """Thread-safe: has the core check the agent tools' hooks again now (after the app installed them)."""
         self.core_ready.wait()
         self.event_loop.call_soon_threadsafe(self.core.hooks_check_needed.set)
+
+    def send_the_mac_will_power_off(self):
+        """Thread-safe: has the core stop updating the record of the agent sessions running lately
+        (DashboardCore.freeze_the_record_of_agent_sessions_running_lately)."""
+        self.core_ready.wait()
+        self.event_loop.call_soon_threadsafe(self.core.freeze_the_record_of_agent_sessions_running_lately)

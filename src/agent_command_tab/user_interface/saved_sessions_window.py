@@ -46,6 +46,10 @@ from agent_command_tab.user_interface.search_box_search import SearchBoxSearch
 from agent_command_tab.user_interface.settings_window import is_a_plain_press_of
 
 WINDOW_TITLE = "Saved sessions"
+# The title of the second such window, which lists the agent sessions from before iTerm2 or the Mac
+# last stopped (app_controller.AgentSessionsFromBeforeListOwner), and of the menu bar icon's menu
+# item that opens it.
+AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE = "Sessions from before iTerm2 stopped"
 # Each column's title, starting width and smallest width; the name column holds the tree and is the
 # one to rename in. The columns share the window's width (build_window), and at their smallest
 # widths all four fit in the narrowest window (settings_store.SMALLEST_WINDOW_SIZES), the Agent
@@ -249,7 +253,10 @@ class SavedSessionsWindowController(WindowFrameSavingController):
     each move and resize. For its search it asks the owner's
     find_saved_agent_sessions_whose_conversations_contain(text, is_case_sensitive, on_answer),
     which answers on_answer(the conversation IDs of the saved sessions whose conversation holds
-    the text, or None when the core couldn't answer)."""
+    the text, or None when the core couldn't answer).
+
+    The app also lists the agent sessions from before iTerm2 or the Mac last stopped in a second
+    one, which another owner keeps and which has its own window_title."""
 
     frame_setting_name = "saved_sessions_window_frame"
 
@@ -258,6 +265,7 @@ class SavedSessionsWindowController(WindowFrameSavingController):
         if self is None:
             return None
         self.owner = owner
+        self.window_title = WINDOW_TITLE  # set before the window first opens
         self.window = None
         self.saved_windows = []  # as the owner last listed them (show_saved_windows)
         self.window_items = []
@@ -504,7 +512,7 @@ class SavedSessionsWindowController(WindowFrameSavingController):
         window = SavedSessionsWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, width, height), NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable,
             NSBackingStoreBuffered, False)
-        window.setTitle_(WINDOW_TITLE)
+        window.setTitle_(self.window_title)
         window.setReleasedWhenClosed_(False)
         window.setMinSize_(SMALLEST_WINDOW_SIZES["saved_sessions_window_frame"])
         window.setDelegate_(self)

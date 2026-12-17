@@ -1,4 +1,4 @@
-"""The menu bar item: a colored "C" followed by the number of asking agent sessions."""
+"""The menu bar item: a colored dot followed by the number of asking agent sessions."""
 
 import objc
 from AppKit import (NSApp, NSAttributedString, NSColor, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp,
@@ -13,6 +13,13 @@ from agent_command_tab.user_interface.agent_session_outline_view import RESTORE_
 from agent_command_tab.user_interface.control_helpers import add_menu_item_that_sends_action_to_target
 from agent_command_tab.user_interface.named_colors import build_color_from_name
 from agent_command_tab.user_interface.row_text_rendering import DOT_GLYPH_AND_COLOR_BY_STATE
+from agent_command_tab.user_interface.saved_sessions_window import AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE
+
+AGENT_SESSIONS_FROM_BEFORE_TOOL_TIP = ("Opens the list of the agent sessions that were running when iTerm2 or your Mac last "
+                                       "stopped, to restore some of them")
+
+# The menu bar icon: the same filled dot the rows show for a working or asking agent session.
+MENU_BAR_DOT_GLYPH = DOT_GLYPH_AND_COLOR_BY_STATE["working"][0]
 
 # The icon color of the most urgent state: the rows' dot color for that state, otherwise green.
 ICON_COLOR_NAME_BY_MOST_URGENT_STATE = {state: DOT_GLYPH_AND_COLOR_BY_STATE[state][1] for state in ("asking", "error")}
@@ -57,7 +64,8 @@ class MenuBarStatusItemController(NSObject):
     for the dropdown); a right click shows a small menu.
 
     The owner (the app controller) has menu_bar_icon_clicked(), show_the_list_as(show_as_choice),
-    has_saved_agent_sessions(), open_saved_sessions_window(), open_settings(), quit() and
+    has_saved_agent_sessions(), open_saved_sessions_window(), has_agent_sessions_from_before(),
+    open_window_of_agent_sessions_from_before(), open_settings(), quit() and
     note_application_in_front_before_dropdown(application).
     """
 
@@ -92,21 +100,21 @@ class MenuBarStatusItemController(NSObject):
 
     @objc.python_method
     def show_connection_problem(self):
-        """Draws the "C" in gray while iTerm2 can't be reached."""
+        """Draws the dot in gray while iTerm2 can't be reached."""
         self.has_connection_problem = True
         self.redraw()
 
     @objc.python_method
     def redraw(self):
-        """Draws the "C" in the most urgent agent session's color (gray during a connection problem),
-        plus the asking count in light blue (the color of "asking" everywhere)."""
-        letter_color = (NSColor.secondaryLabelColor() if self.has_connection_problem
-                        else build_color_from_name(self.icon_color_name, NSColor.systemGreenColor))
+        """Draws the dot (the rows' dot glyph) in the most urgent agent session's color (gray during a
+        connection problem), plus the asking count in light blue (the color of "asking" everywhere)."""
+        dot_color = (NSColor.secondaryLabelColor() if self.has_connection_problem
+                     else build_color_from_name(self.icon_color_name, NSColor.systemGreenColor))
         font = NSFont.menuBarFontOfSize_(0)
         title = NSMutableAttributedString.alloc().init()
         title.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
-            "C", {NSFontAttributeName: NSFont.systemFontOfSize_weight_(font.pointSize(), NSFontWeightBold),
-                  NSForegroundColorAttributeName: letter_color}))
+            MENU_BAR_DOT_GLYPH, {NSFontAttributeName: NSFont.systemFontOfSize_weight_(font.pointSize(), NSFontWeightBold),
+                                 NSForegroundColorAttributeName: dot_color}))
         if self.asking_count and not self.has_connection_problem:
             title.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
                 f" {self.asking_count}", {NSFontAttributeName: font, NSForegroundColorAttributeName: build_color_from_name(
@@ -181,10 +189,15 @@ class MenuBarStatusItemController(NSObject):
     @objc.python_method
     def build_right_click_menu(self):
         """Returns the right-click menu: each way to show the list, whatever "Show as" is, without
-        changing it, in sentence case as the other menus are; "Restore sessions…" while any are saved; Settings; Quit."""
+        changing it, in sentence case as the other menus are; "Restore sessions…" while any are saved;
+        the window of the agent sessions from before iTerm2 or the Mac last stopped while it lists
+        any; Settings; Quit."""
         menu = NSMenu.alloc().initWithTitle_("")
         restore_items = ((("Restore sessions…", "restoreSessionsClicked:", RESTORE_SESSIONS_TOOL_TIP),)
                          if self.owner.has_saved_agent_sessions() else ())
+        if self.owner.has_agent_sessions_from_before():
+            restore_items += ((f"{AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE}…", "restoreSessionsFromBeforeClicked:",
+                               AGENT_SESSIONS_FROM_BEFORE_TOOL_TIP),)
         for title, action_name, tool_tip in (
                 ("Show popup", "showPopupClicked:", "Shows the list as a popup under this icon, leaving Show as in Settings as it is"),
                 ("Show sidebar", "showSidebarClicked:", "Shows the list as a sidebar, leaving Show as in Settings as it is"),
@@ -204,6 +217,9 @@ class MenuBarStatusItemController(NSObject):
 
     def restoreSessionsClicked_(self, sender):
         self.owner.open_saved_sessions_window()
+
+    def restoreSessionsFromBeforeClicked_(self, sender):
+        self.owner.open_window_of_agent_sessions_from_before()
 
     def showPopupClicked_(self, sender):
         self.owner.show_the_list_as("popup")

@@ -20,7 +20,7 @@ import unittest.mock
 import warnings
 
 import objc
-from AppKit import (NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApp, NSAppearance, NSAppearanceNameAqua,
+from AppKit import (NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn, NSApp, NSAppearance, NSAppearanceNameAqua,
                     NSAppearanceNameDarkAqua, NSApplication,
                     NSApplicationActivationPolicyAccessory, NSBackgroundStyleNormal, NSBackingStoreBuffered,
                     NSBitmapImageFileTypePNG, NSBox, NSBoxCustom, NSButton, NSColor, NSColorSpace, NSControlStateValueOff,
@@ -37,7 +37,8 @@ from AppKit import (NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApp, 
                     NSWindowStyleMaskBorderless, NSWindowStyleMaskResizable, NSWindowStyleMaskTitled, NSWorkspaceApplicationKey)
 from Foundation import NSContainsRect, NSIndexSet, NSMaxY, NSMinY, NSNotification
 
-from agent_command_tab.app_controller import SECONDS_BEFORE_THE_INSTALLED_AGENT_TOOLS_ARE_CHECKED_AGAIN, AppController, yield_activation_to
+from agent_command_tab.app_controller import (SECONDS_BEFORE_THE_INSTALLED_AGENT_TOOLS_ARE_CHECKED_AGAIN, AgentSessionsFromBeforeListOwner,
+                                              AppController, build_offer_to_restore_text, yield_activation_to)
 from agent_command_tab.command_line import RECONNECT_EXIT_STATUS
 from agent_command_tab.dashboard_core_api import ActionRequest, ActionResult
 from agent_command_tab.list_sorting import LIST_SORT_ORDERS
@@ -84,7 +85,8 @@ from agent_command_tab.user_interface.screen_layout import (compute_list_window_
 from agent_command_tab.user_interface.pointing_hand_button import PointingHandButton
 from agent_command_tab.user_interface.menu_bar_status_item import (MenuBarStatusItemController, choose_icon_color_name,
                                                                    choose_what_a_click_on_the_icon_does_to_the_dropdown)
-from agent_command_tab.user_interface.saved_sessions_window import (SavedSessionsSearch, SavedSessionsWindowController,
+from agent_command_tab.user_interface.saved_sessions_window import (AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE, SavedSessionsSearch,
+                                                                    SavedSessionsWindowController,
                                                                     list_saved_windows_and_sessions_in_the_order_shown)
 from agent_command_tab.user_interface.settings_window import (GAP_BELOW_SECTION_TITLE, GAP_BETWEEN_SECTIONS,
                                                               SECTION_TITLE_HEIGHT,
@@ -3981,11 +3983,13 @@ class MenuBarIconClickAndDropdownTests(unittest.TestCase):
         # the icon closed, the dashboard itself was the frontmost app, and Esc gave the keyboard to
         # it with no window left; a settings, Saved sessions or list window still open gets it back.
         for application_in_front_is_the_dashboard, open_window, gets_the_last_other_app in (
-                (True, None, True), (True, "settings", False), (True, "saved sessions", False), (True, "list", False),
-                (False, None, False)):
-            stand_in_app_controller = unittest.mock.Mock()
+                (True, None, True), (True, "settings", False), (True, "saved sessions", False),
+                (True, "sessions from before", False), (True, "list", False), (False, None, False)):
+            stand_in_app_controller = make_stand_in_app_controller_with_real_methods(["list_settings_and_saved_sessions_window_controllers"])
             stand_in_app_controller.settings_window_controller.is_open.return_value = open_window == "settings"
             stand_in_app_controller.saved_sessions_window_controller.is_open.return_value = open_window == "saved sessions"
+            stand_in_app_controller.agent_sessions_from_before_window_controller.is_open.return_value = (
+                open_window == "sessions from before")
             stand_in_app_controller.list_window_controller.window.isVisible.return_value = open_window == "list"
             application_in_front = unittest.mock.Mock()
             application_in_front.processIdentifier.return_value = os.getpid() if application_in_front_is_the_dashboard else 1
@@ -4768,7 +4772,8 @@ class SettingsWindowSmokeTests(unittest.TestCase):
                                                                  (True, 1200, [])):
             levels, frames = [], []
             stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
-                ["move_window_clear_of_the_sidebar", "place_the_settings_and_saved_sessions_windows_above_the_lists"],
+                ["move_window_clear_of_the_sidebar", "place_the_settings_and_saved_sessions_windows_above_the_lists",
+                 "list_settings_and_saved_sessions_window_controllers"],
                 settings={"list_window_is_always_on_top": False})
             stand_in_app_controller.list_window_controller.window.isVisible.return_value = False
             sidebar_controller = stand_in_app_controller.sidebar_controller
@@ -4789,9 +4794,11 @@ class SettingsWindowSmokeTests(unittest.TestCase):
 
     def test_open_settings_and_saved_sessions_windows_move_clear_of_a_sidebar_made_wider(self):
         for changed_setting, moves in (({"sidebar_width": 550}, True), ({"shown_columns": ["state"]}, False)):
-            stand_in_app_controller = unittest.mock.Mock(settings=dict(DEFAULT_SETTINGS, show_as="sidebar"))
+            stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
+                ["list_settings_and_saved_sessions_window_controllers"], settings=dict(DEFAULT_SETTINGS, show_as="sidebar"))
             stand_in_app_controller.settings_window_controller.is_open.return_value = True
             stand_in_app_controller.saved_sessions_window_controller.is_open.return_value = True
+            stand_in_app_controller.agent_sessions_from_before_window_controller.is_open.return_value = False
             with unittest.mock.patch("agent_command_tab.app_controller.save_settings"):
                 AppController.settings_changed(stand_in_app_controller, dict(stand_in_app_controller.settings, **changed_setting))
             self.assertEqual([call.args for call in stand_in_app_controller.move_window_clear_of_the_sidebar.call_args_list],
@@ -4801,8 +4808,9 @@ class SettingsWindowSmokeTests(unittest.TestCase):
 
     def test_the_windows_above_the_lists_are_placed_again_when_the_list_window_shows_with_settings_closed(self):
         # An open Saved sessions window, which an always-on-top list window would otherwise cover.
-        stand_in_app_controller = unittest.mock.Mock(settings=dict(DEFAULT_SETTINGS, show_as="popup",
-                                                                   list_window_is_always_on_top=True))
+        stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
+            ["list_settings_and_saved_sessions_window_controllers"],
+            settings=dict(DEFAULT_SETTINGS, show_as="popup", list_window_is_always_on_top=True))
         stand_in_app_controller.settings_window_controller.is_open.return_value = False
         with unittest.mock.patch("agent_command_tab.app_controller.save_settings"):
             AppController.settings_changed(stand_in_app_controller, dict(stand_in_app_controller.settings, show_as="window"))
@@ -4812,7 +4820,9 @@ class SettingsWindowSmokeTests(unittest.TestCase):
     def test_a_change_whose_save_fails_is_still_applied_so_the_windows_show_what_the_settings_say(self):
         # A full disk: "Show as: Window" still shows the list window, rather than leaving the app
         # with settings that say Window and no window, which choosing Window again wouldn't show either.
-        stand_in_app_controller = unittest.mock.Mock(settings=dict(DEFAULT_SETTINGS, show_as="popup"), settings_save_is_scheduled=True)
+        stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
+            ["list_settings_and_saved_sessions_window_controllers"], settings=dict(DEFAULT_SETTINGS, show_as="popup"),
+            settings_save_is_scheduled=True)
         stand_in_app_controller.settings_window_controller.is_open.return_value = False
         new_settings = dict(stand_in_app_controller.settings, show_as="window")
         with unittest.mock.patch("agent_command_tab.app_controller.save_settings", side_effect=OSError(28, "No space left on device")), \
@@ -5035,7 +5045,8 @@ class SettingsWindowSmokeTests(unittest.TestCase):
             steps = []
             # The real save_settings_before_exiting, which Ctrl+C and logout (applicationWillTerminate_) also go through.
             stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
-                ["save_settings_before_exiting"], settings_window_controller=self.controller,
+                ["save_settings_before_exiting", "list_settings_and_saved_sessions_window_controllers"],
+                settings_window_controller=self.controller,
                 save_settings_if_scheduled=lambda: steps.append("save a moved window's frame"),
                 give_room_back_before_exiting=lambda: steps.append("give room back"))
             with unittest.mock.patch("os._exit", lambda status: steps.append(f"exit {status}")):
@@ -6204,7 +6215,7 @@ def make_stand_in_app_controller_for_saved_sessions(**attributes):
     """A stand-in AppController with these attributes whose saved-list and action helpers are the real ones,
     with one list panel (a Mock), which it tells when the saved list changes."""
     return make_stand_in_app_controller_with_real_methods(
-        ["change_saved_windows", "submit_action_and_report_failure"],
+        ["change_saved_windows", "submit_action_and_report_failure", "restore_agent_sessions"],
         **{"list_all_list_panel_controllers.return_value": [unittest.mock.Mock()]}, **attributes)
 
 
@@ -6265,7 +6276,7 @@ class InstalledAgentToolsInTheMenusTests(unittest.TestCase):
 class SavedSessionsInTheAppTests(unittest.TestCase):
     def test_restore_sessions_is_in_the_menu_bar_icons_menu_only_while_sessions_are_saved(self):
         status_item_controller = MenuBarStatusItemController.alloc().init()  # no status item of its own
-        status_item_controller.owner = unittest.mock.Mock()
+        status_item_controller.owner = unittest.mock.Mock(**{"has_agent_sessions_from_before.return_value": False})
         for has_saved_sessions, expected_titles in (
                 (False, ["Show popup", "Show sidebar", "Show window", "---", "Settings…", "---", "Quit AgentCommandTab"]),
                 (True, ["Show popup", "Show sidebar", "Show window", "---", "Restore sessions…", "Settings…", "---",
@@ -6281,7 +6292,8 @@ class SavedSessionsInTheAppTests(unittest.TestCase):
     def test_a_search_box_gets_the_ids_the_core_found_or_none_when_it_couldnt_answer(self):
         stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
             ["find_agent_sessions_whose_conversations_contain", "find_saved_agent_sessions_whose_conversations_contain",
-             "ask_the_core_which_conversations_contain"], saved_windows=make_saved_windows())
+             "find_conversations_of_saved_windows_that_contain", "ask_the_core_which_conversations_contain"],
+            saved_windows=make_saved_windows())
         answers = []
         with run_main_thread_calls_at_once():
             # The Saved sessions window's search: every saved session goes to the core with the text.
@@ -6390,6 +6402,92 @@ class SavedSessionsInTheAppTests(unittest.TestCase):
                         "agent_command_tab.app_controller.NSApp", unittest.mock.Mock(**{"isActive.return_value": dashboard_is_active})):
                     AppController.restore_saved_agent_sessions(stand_in_app_controller, set(), {"a", "c"})
                 self.assertEqual(steps, expected_steps)
+
+
+def make_stand_in_app_controller_for_the_sessions_from_before():
+    """A stand-in AppController whose offer, restore and window opening are the real ones, with the
+    real owner of the list of the agent sessions from before iTerm2 or the Mac last stopped."""
+    stand_in_app_controller = make_stand_in_app_controller_with_real_methods(
+        ["offer_to_restore_agent_sessions_from_before", "restore_agent_sessions", "open_window_of_agent_sessions_from_before",
+         "has_agent_sessions_from_before"], settings=DEFAULT_SETTINGS)
+    stand_in_app_controller.agent_sessions_from_before_list_owner = AgentSessionsFromBeforeListOwner(stand_in_app_controller)
+    return stand_in_app_controller
+
+
+class AgentSessionsFromBeforeInTheAppTests(unittest.TestCase):
+    def test_the_offer_names_the_sessions_and_how_many_more(self):
+        title, text = build_offer_to_restore_text(make_saved_windows())
+        self.assertEqual(title, "Restore 3 agent sessions from before?")
+        self.assertEqual(text, "They were running when AgentCommandTab last looked, and no longer run:\n\n• planning\n• reviews\n• notes")
+        many_saved_windows = [dict(make_saved_windows()[0], saved_sessions=[
+            make_saved_session_record(f"c{number}", f"session {number}") for number in range(12)])]
+        title, text = build_offer_to_restore_text(many_saved_windows)
+        self.assertEqual(title, "Restore 12 agent sessions from before?")
+        self.assertTrue(text.endswith("• session 9\nand 2 more"))
+        self.assertEqual(build_offer_to_restore_text([dict(make_saved_windows()[1])])[0], "Restore 1 agent session from before?")
+
+    def test_restore_all_resumes_every_session_and_those_resumed_leave_the_list(self):
+        stand_in_app_controller = make_stand_in_app_controller_for_the_sessions_from_before()
+        stand_in_app_controller.run_alert_in_front.return_value = NSAlertFirstButtonReturn
+        make_actions_finish_with(stand_in_app_controller, ActionResult(
+            False, '"notes": the folder /tmp/x doesn\'t exist', details={"restored_conversation_ids": ["a", "b"]}))
+        with run_main_thread_calls_at_once():
+            stand_in_app_controller.offer_to_restore_agent_sessions_from_before(make_saved_windows())
+        alert = stand_in_app_controller.run_alert_in_front.call_args.args[0]
+        self.assertEqual([button.title() for button in alert.buttons()], ["Restore All", "Choose…", "Don't Restore"])
+        self.assertEqual(alert.buttons()[2].keyEquivalent(), "\x1b")  # Esc
+        action_request = stand_in_app_controller.submit_action.call_args.args[0]
+        self.assertEqual(action_request.action, "restore_saved_agent_sessions")
+        self.assertEqual(action_request.arguments["saved_windows"], make_saved_windows())
+        # The one that failed stays, for the menu bar icon's menu; the Saved sessions are left alone.
+        self.assertEqual([[saved_session["conversation_id"] for saved_session in saved_window["saved_sessions"]]
+                          for saved_window in stand_in_app_controller.agent_sessions_from_before_list_owner.saved_windows], [["c"]])
+        self.assertTrue(stand_in_app_controller.has_agent_sessions_from_before())
+        stand_in_app_controller.change_saved_windows.assert_not_called()
+        self.assertEqual(stand_in_app_controller.report_action_failure.call_args.args[1], "Not every session was restored")
+
+    def test_choose_opens_the_list_and_dont_restore_forgets_it(self):
+        stand_in_app_controller = make_stand_in_app_controller_for_the_sessions_from_before()
+        stand_in_app_controller.run_alert_in_front.return_value = NSAlertSecondButtonReturn
+        stand_in_app_controller.offer_to_restore_agent_sessions_from_before(make_saved_windows())
+        stand_in_app_controller.agent_sessions_from_before_window_controller.show.assert_called_once_with(
+            make_saved_windows(), DEFAULT_SETTINGS["saved_sessions_window_frame"])
+        stand_in_app_controller.submit_action.assert_not_called()
+        stand_in_app_controller.run_alert_in_front.return_value = NSAlertThirdButtonReturn
+        stand_in_app_controller.offer_to_restore_agent_sessions_from_before(make_saved_windows())
+        self.assertEqual(stand_in_app_controller.agent_sessions_from_before_list_owner.saved_windows, [])
+        self.assertFalse(stand_in_app_controller.has_agent_sessions_from_before())
+        stand_in_app_controller.submit_action.assert_not_called()
+
+    def test_the_list_from_before_has_its_own_window_title_and_its_renames_and_deletes_stay_in_it(self):
+        stand_in_app_controller = make_stand_in_app_controller_for_the_sessions_from_before()
+        list_owner = stand_in_app_controller.agent_sessions_from_before_list_owner
+        controller = SavedSessionsWindowController.alloc().initWithOwner_(list_owner)
+        controller.window_title = AGENT_SESSIONS_FROM_BEFORE_WINDOW_TITLE
+        stand_in_app_controller.agent_sessions_from_before_window_controller = controller
+        controller.window = controller.build_window()  # built without showing it, as SavedSessionsWindowSmokeTests does
+        controller.window.setAlphaValue_(0.0)
+        try:
+            list_owner.change_saved_windows(make_saved_windows())
+            self.assertEqual(controller.window.title(), "Sessions from before iTerm2 stopped")
+            list_owner.rename_saved_session("a", "renamed")
+            list_owner.delete_saved_items(set(), {"b"})
+            self.assertEqual([[(saved_session["conversation_id"], saved_session["name"]) for saved_session in saved_window["saved_sessions"]]
+                              for saved_window in list_owner.saved_windows], [[("a", "renamed")], [("c", "notes")]])
+            self.assertEqual(controller.saved_windows, list_owner.saved_windows)
+            stand_in_app_controller.change_saved_windows.assert_not_called()
+        finally:
+            controller.window.orderOut_(None)
+
+    def test_the_menu_bar_icons_menu_opens_the_list_from_before_while_it_has_sessions(self):
+        status_item_controller = MenuBarStatusItemController.alloc().init()  # no status item of its own
+        status_item_controller.owner = unittest.mock.Mock(**{"has_saved_agent_sessions.return_value": False,
+                                                             "has_agent_sessions_from_before.return_value": True})
+        menu = status_item_controller.build_right_click_menu()
+        self.assertIn("Sessions from before iTerm2 stopped…", [menu_item.title() for menu_item in menu.itemArray()])
+        self.assertEqual(list_menu_items_without_a_tool_tip(menu), [])
+        status_item_controller.restoreSessionsFromBeforeClicked_(None)
+        status_item_controller.owner.open_window_of_agent_sessions_from_before.assert_called_once_with()
 
 
 if __name__ == "__main__":
