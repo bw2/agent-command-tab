@@ -2,7 +2,7 @@
 
 # AgentCommandTab
 
-A macOS app that gives you a list of all AI sessions currently running on your computer (Claude Code, OpenAI Codex, Google Antigravity (`agy`), and others). It lets you easily  shows what each agent is doing, and lets you rename, focus, reorder and move those tabs without interrupting the agents.
+A macOS app that gives you a list of all AI sessions currently running on your computer (Claude Code, OpenAI Codex, Google Antigravity (`agy`), and others). It shows what each agent is doing, and lets you rename, focus, reorder and move those tabs without interrupting the agents.
 
 ## What it does
 
