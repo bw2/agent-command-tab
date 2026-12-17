@@ -51,7 +51,7 @@ Then, once:
 
 1. With iTerm2: turn on iTerm2's Python API (iTerm2 > Settings > General > Magic > Enable Python API), then start the app from an iTerm2 tab: `agent-command-tab`. iTerm2 asks whether to let it use the Python API: allow it. From then on, iTerm2 starts the app whenever iTerm2 starts.
    With tmux alone: start the app from any terminal tab: `agent-command-tab`. Nothing starts it for you later, so start it this way again after a restart.
-2. Click the colored dot (●) in the menu bar. If the list's bottom bar says the hooks aren't installed, click Install Hooks. Claude Code sessions started afterwards report to the app.
+2. Click the "C" in the menu bar. If the list's bottom bar says the hooks aren't installed, click Install Hooks. Claude Code sessions started afterwards report to the app.
 3. Optionally, for the Shift-Command-Tab shortcut, give the terminal app you start it from (iTerm2, when iTerm2 starts it) the Accessibility permission (System Settings > Privacy & Security > Accessibility).
 
 If a Homebrew upgrade removes the Python version that pipx made the app's environment with, the app no longer starts, and a copy still running says in its bottom bar that the hooks can't run. Run `pipx reinstall agent-command-tab`, quit the copy still running (Quit AgentCommandTab in the menu bar icon's right-click menu), then start the app again. The hooks name the Python version's folder, so its bottom bar then says they aren't installed: click Install Hooks again.
@@ -74,7 +74,7 @@ agent-command-tab --verbose      # the menu bar app, also printing diagnostics, 
 agent-command-tab --version      # prints the installed version, for bug reports
 ```
 
-Click the colored dot (●) in the menu bar to see the list; right-click it for Settings, to show the list as a popup, sidebar or window, or to quit (Ctrl+C in a tab that started the app ends it too). The first time, iTerm2 asks whether to allow the app to use its Python API.
+Click the "C" in the menu bar to see the list; right-click it for Settings, to show the list as a popup, sidebar or window, or to quit (Ctrl+C in a tab that started the app ends it too). The first time, iTerm2 asks whether to allow the app to use its Python API.
 
 From its first start on, iTerm2 starts the app whenever iTerm2 starts: the app adds `AgentCommandTab.scpt` to iTerm2's AutoLaunch folder (`~/Library/Application Support/iTerm2/Scripts/AutoLaunch`, or `AutoLaunch` in the folder chosen in iTerm2 > Settings > General > Magic > Custom Python API Scripts Folder, when that is checked), which starts the copy that added it, however you installed it. A script added by another copy is kept while that copy is still installed; once it is uninstalled, the copy you run next adds its own. Started that way, it has iTerm2's permissions, as when you start it from an iTerm2 tab, and writes its output to `~/Library/Logs/agent-command-tab.log`. Turning off Settings > Launch AgentCommandTab whenever iTerm2 is started removes the script. Only one copy runs at a time; starting another prints that one is already running.
 

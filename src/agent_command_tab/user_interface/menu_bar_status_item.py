@@ -1,4 +1,4 @@
-"""The menu bar item: a colored dot followed by the number of asking agent sessions."""
+"""The menu bar item: a colored "C" followed by the number of asking agent sessions."""
 
 import objc
 from AppKit import (NSApp, NSAttributedString, NSColor, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp,
@@ -17,9 +17,6 @@ from agent_command_tab.user_interface.saved_sessions_window import AGENT_SESSION
 
 AGENT_SESSIONS_FROM_BEFORE_TOOL_TIP = ("Opens the list of the agent sessions that were running when iTerm2 or your Mac last "
                                        "stopped, to restore some of them")
-
-# The menu bar icon: the same filled dot the rows show for a working or asking agent session.
-MENU_BAR_DOT_GLYPH = DOT_GLYPH_AND_COLOR_BY_STATE["working"][0]
 
 # The icon color of the most urgent state: the rows' dot color for that state, otherwise green.
 ICON_COLOR_NAME_BY_MOST_URGENT_STATE = {state: DOT_GLYPH_AND_COLOR_BY_STATE[state][1] for state in ("asking", "error")}
@@ -100,21 +97,21 @@ class MenuBarStatusItemController(NSObject):
 
     @objc.python_method
     def show_connection_problem(self):
-        """Draws the dot in gray while iTerm2 can't be reached."""
+        """Draws the "C" in gray while iTerm2 can't be reached."""
         self.has_connection_problem = True
         self.redraw()
 
     @objc.python_method
     def redraw(self):
-        """Draws the dot (the rows' dot glyph) in the most urgent agent session's color (gray during a
-        connection problem), plus the asking count in light blue (the color of "asking" everywhere)."""
-        dot_color = (NSColor.secondaryLabelColor() if self.has_connection_problem
-                     else build_color_from_name(self.icon_color_name, NSColor.systemGreenColor))
+        """Draws the "C" in the most urgent agent session's color (gray during a connection problem),
+        plus the asking count in light blue (the color of "asking" everywhere)."""
+        letter_color = (NSColor.secondaryLabelColor() if self.has_connection_problem
+                        else build_color_from_name(self.icon_color_name, NSColor.systemGreenColor))
         font = NSFont.menuBarFontOfSize_(0)
         title = NSMutableAttributedString.alloc().init()
         title.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
-            MENU_BAR_DOT_GLYPH, {NSFontAttributeName: NSFont.systemFontOfSize_weight_(font.pointSize(), NSFontWeightBold),
-                                 NSForegroundColorAttributeName: dot_color}))
+            "C", {NSFontAttributeName: NSFont.systemFontOfSize_weight_(font.pointSize(), NSFontWeightBold),
+                  NSForegroundColorAttributeName: letter_color}))
         if self.asking_count and not self.has_connection_problem:
             title.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
                 f" {self.asking_count}", {NSFontAttributeName: font, NSForegroundColorAttributeName: build_color_from_name(
