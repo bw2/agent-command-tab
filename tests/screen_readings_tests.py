@@ -73,6 +73,12 @@ class PermissionDialogTests(unittest.TestCase):
         answered_screen = ["  ⎿  · Do you prefer red or blue? → Red", "", "⏺ OK", "─" * 60, "❯ "]
         self.assertFalse(screen_shows_permission_dialog(answered_screen, ClaudeCodeAdapter.permission_dialog_screen_patterns))
 
+    def test_claude_code_question_dialog_with_its_hint_in_lower_case(self):
+        # As Claude Code 2.1.348 ends a question.
+        screen = ["Ask · Launch?", "", "May I launch the rest?", "❯ 1. Yes, launch all", "     Run steps 1-3.", "  2. Don't launch yet",
+                  "  3. Type something else", "", "↑/↓ to navigate · enter to select · esc to cancel"]
+        self.assertTrue(screen_shows_permission_dialog(screen, ClaudeCodeAdapter.permission_dialog_screen_patterns))
+
     def test_counting_interrupted_turn_lines(self):
         pattern = ClaudeCodeAdapter.interrupted_turn_screen_pattern
         screen = ["⏺ Ran 1 shell command", "  ⎿  Interrupted · What should Claude do instead?", "❯ "]

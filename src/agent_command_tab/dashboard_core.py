@@ -263,24 +263,36 @@ async def wait_for_the_event_or_the_timeout_then_clear_the_event(event, timeout_
     event.clear()
 
 
+def read_claude_code_session_file_field(config_folder, process_id, field_name):
+    """Returns a field of the file Claude Code keeps for a running session, read now from
+    <config folder>/sessions/<process ID>.json (the file `claude agents --json` reads), or None
+    when it can't be read.
+
+    Args:
+        config_folder: The session's config folder, or None for the default ~/.claude.
+        process_id: The Claude Code process ID.
+        field_name: The field's name, such as "status".
+    """
+    path = os.path.join(config_folder or DEFAULT_CLAUDE_CONFIG_FOLDER, "sessions", f"{process_id}.json")
+    try:
+        with open(path) as session_file:
+            return json.load(session_file).get(field_name)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def read_claude_code_session_status(config_folder, process_id):
     """Returns the status Claude Code keeps for a running session ("idle", "busy", "waiting", or
-    "shell" while it runs a command), read now from
-    <config folder>/sessions/<process ID>.json (the file `claude agents --json` reads), or None
-    when it can't be read. Cheap enough to read just before typing into a session, and for each
-    snapshot for a tab iTerm2 gives no status, while the record from `claude agents --json` may be
-    a minute old.
+    "shell" while it runs a command) in its session file (read_claude_code_session_file_field),
+    or None when it can't be read. Cheap enough to read just before typing into a session, and for
+    each snapshot for a tab iTerm2 gives no status, while the record from `claude agents --json`
+    may be a minute old.
 
     Args:
         config_folder: The record's "config_folder", or None for the default ~/.claude.
         process_id: The Claude Code process ID.
     """
-    path = os.path.join(config_folder or DEFAULT_CLAUDE_CONFIG_FOLDER, "sessions", f"{process_id}.json")
-    try:
-        with open(path) as session_file:
-            return json.load(session_file).get("status")
-    except (OSError, ValueError, AttributeError):
-        return None
+    return read_claude_code_session_file_field(config_folder, process_id, "status")
 
 
 async def queue_message_for_codex_session(codex_command_path, conversation_id, message, codex_home_folder=None):
@@ -2283,11 +2295,13 @@ class DashboardCore:
                     # the time the last agent's began, from before this agent started.
                     self.displayed_state_by_session_id.pop(session_id, None)
                 if (previous_tracking is not None and not first_session["status_set_in_iterm2"] and agent_session is not None
-                        and agent_session["process_id"] and (process_is_stopped(agent_session["process_id"])
-                                                             or first_session.get("job_pid") != agent_session["process_id"])):
+                        and agent_session["process_id"] and (
+                            process_is_stopped(agent_session["process_id"])
+                            or first_session.get("job_pid") != (agent_session.get("process_id_that_shows_it") or agent_session["process_id"]))):
                     # Paused (or suspended with Ctrl+Z), or resumed while iTerm2 still sees the shell in
                     # front: the shell has no status, and the agent's turn goes on where it was once it is
-                    # back in front, with the commands it started counted.
+                    # back in front, with the commands it started counted. A background session is in
+                    # front while the tab's process that shows it is (follow_the_background_sessions_that_tabs_show).
                     continue
                 status_set_in_iterm2_and_since = self.status_set_in_iterm2_and_since_by_session_id.get(session_id)
                 status_set_in_iterm2_changed = (status_set_in_iterm2_and_since is None
@@ -2685,6 +2699,45 @@ class DashboardCore:
                 "agent_tool_name": pause_record.agent_tool_name,
                 "working_folder": read_process_current_folder(agent_process_id), "started_at": pause_record.agent_process[1]}
 
+    def follow_the_background_sessions_that_tabs_show(self):
+        """Makes the agent of each Claude Code tab that sent its conversation to the background
+        (/background, or ← on an empty prompt) that background session, which Claude Code's
+        daemon runs outside every tab: its row then shows that session's status (a question it
+        asks included), hook events, conversation (Last Msg, Tokens), name, processes, memory and
+        CPU use. The tab's own process only shows the background session from then on, and its own
+        report goes on saying idle (checked with Claude Code 2.1.347 to 2.1.353).
+
+        That process's session file names the background session's job ("parkedJobId"), which is
+        the "id" of its `claude agents --json` record. `claude agents --json` leaves that process
+        out (Claude Code 2.1.260 and later), so only the session files of tab processes without a
+        record are read, in the config folders of the background sessions. From agent view, the tab
+        can go on to show another background session, which nothing read here tells, so the row
+        goes by the one the session file names.
+
+        The entry keeps the tab's own process as "process_id_that_shows_it". Such a row can't be
+        paused (build_computer_snapshot): the pause would stop a process the daemon runs.
+        """
+        # Only the records of background sessions have an "id".
+        background_process_id_by_config_folder_and_job_id = {
+            (record.get("config_folder"), record["id"]): process_id
+            for process_id, record in self.claude_agents_by_process_id.items() if record.get("id")}
+        config_folders = list(dict.fromkeys(config_folder for config_folder, _ in background_process_id_by_config_folder_and_job_id))
+        for session_id, agent_session in self.agent_sessions.items():
+            process_id = agent_session["process_id"]
+            if (not isinstance(agent_session["adapter"], ClaudeCodeAdapter) or not process_id
+                    or process_id in self.claude_agents_by_process_id):
+                continue
+            for config_folder in config_folders:
+                background_process_id = background_process_id_by_config_folder_and_job_id.get(
+                    (config_folder, read_claude_code_session_file_field(config_folder, process_id, "parkedJobId")))
+                background_process = read_process_info(background_process_id) if background_process_id else None
+                if background_process is not None:
+                    self.agent_sessions[session_id] = dict(
+                        agent_session, process_id=background_process_id, process_id_that_shows_it=process_id,
+                        is_stopped=process_is_stopped(background_process_id), started_at=background_process.started_at,
+                        working_folder=read_process_current_folder(background_process_id))
+                    break
+
     def forget_what_was_read_about_agents_no_longer_in_their_tabs(self, agent_sessions_before):
         """Forgets the session reading, the conversation file and the search text of each tab whose
         agent is gone or is another process than in the last snapshot. They are kept by tab, so
@@ -2815,6 +2868,7 @@ class DashboardCore:
         self.agent_sessions = resolve_agent_sessions(
             self.gathered_windows, self.agent_sessions, self.specific_adapters, self.generic_adapter, process_is_alive,
             process_is_stopped)
+        self.follow_the_background_sessions_that_tabs_show()
         self.list_again_the_paused_agents_that_lost_their_row()
         self.forget_what_was_read_about_agents_no_longer_in_their_tabs(agent_sessions_before)
         self.update_session_tracking(now)

@@ -224,7 +224,10 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
         agent_session: The tab's entry from resolve_agent_sessions, with what the core adds for an
             agent paused from the list (DashboardCore.continue_the_processes_of_agents_no_longer_paused):
             "is_paused_with_the_processes_below_it", and "names_of_processes_its_pause_left_running",
-            the names of the processes below the agent that its pause could not stop.
+            the names of the processes below the agent that its pause could not stop; and for a
+            Claude Code background session the tab shows, which is then the entry's process
+            (DashboardCore.follow_the_background_sessions_that_tabs_show), "process_id_that_shows_it",
+            the tab's own Claude Code process.
         claude_agent_record: The tab's entry from `claude agents --json` (matched by the agent's
             process ID), or None.
         session_tracking: {"status_change_time": float, "last_time_tab_was_seen": float or None,
@@ -454,7 +457,8 @@ def build_computer_snapshot(gathered_windows, agent_sessions, monitors, window_o
                 displayed_state_by_session_id.get(first_session["session_id"]),
                 session_readings_by_session_id.get(first_session["session_id"]),
                 seen_session_id, highlighted_session_id, now)._replace(
-                    can_be_paused_while_it_runs=gathered_window["terminal_name"] != "tmux",
+                    can_be_paused_while_it_runs=(gathered_window["terminal_name"] != "tmux"
+                                                 and not agent_session.get("process_id_that_shows_it")),
                     turns_run_outside_the_tab=turns_of_the_agent_run_outside_its_tab(
                         session_readings_by_session_id.get(first_session["session_id"]), agent_session["process_id"])))
         if agent_session_entries:
