@@ -126,31 +126,19 @@ class TurningVoiceNotificationsOnAndOffTests(unittest.TestCase):
 class WhichStateChangesAreAnnouncedTests(unittest.TestCase):
     def test_a_question_and_a_finished_turn(self):
         self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "working"), make_entry("1", "asking")), "question")
-        self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "working"), make_entry("1", "done")), "finished")
-        self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "background"), make_entry("1", "done")), "finished")
-        # Still asking, idle (the turn ended in front of the user), and done from no work: nothing.
+        self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "asking"), make_entry("1", "done")), "finished")
+        # Still asking, idle (the turn ended in front of the user), and done from no turn: nothing.
         self.assertIsNone(find_kind_of_state_change_to_announce(make_entry("1", "asking"), make_entry("1", "asking")))
         self.assertIsNone(find_kind_of_state_change_to_announce(make_entry("1", "working"), make_entry("1", "idle")))
         self.assertIsNone(find_kind_of_state_change_to_announce(make_entry("1", "idle"), make_entry("1", "done")))
 
-    def test_the_end_of_the_background_work_of_a_turn_already_seen_is_a_finish(self):
-        # Seen when the turn ended, so "background" and then "idle" rather than "done".
-        self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "background"), make_entry("1", "idle")), "finished")
-        finish = PendingVoiceAnnouncement(tab("1"), "finished", NOW, NOW + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)
-        settings = make_settings("all_sessions")
-        self.assertEqual(take_announcements_that_are_due([finish], make_snapshot(make_entry("1", "idle", "Build", last_time_tab_was_seen=NOW - 60)),
-                                                         settings, finish.due_at)[0], ["The Build session has finished"])
-        # Looked at during the wait: nothing to say.
-        self.assertEqual(take_announcements_that_are_due([finish], make_snapshot(make_entry("1", "idle", "Build", last_time_tab_was_seen=NOW + 1)),
-                                                         settings, finish.due_at)[0], [])
-
-    def test_a_session_finishes_once_its_background_work_is_over_too(self):
+    def test_a_turn_that_ends_with_work_left_running_in_the_background_is_a_finish(self):
         background_shell = ChildProcessEntry(55, "npm run dev", NOW - 60, True, None, None)
-        done_with_a_background_shell = make_entry("1", "done", child_processes=(background_shell,))
-        done_with_a_background_task = make_entry("1", "done", background_task_count=1)
-        for done_with_background_work in (done_with_a_background_shell, done_with_a_background_task):
-            self.assertIsNone(find_kind_of_state_change_to_announce(make_entry("1", "working"), done_with_background_work))
-            self.assertEqual(find_kind_of_state_change_to_announce(done_with_background_work, make_entry("1", "done")), "finished")
+        for done_with_background_work in (make_entry("1", "done", child_processes=(background_shell,)),
+                                          make_entry("1", "done", background_task_count=1)):
+            self.assertEqual(find_kind_of_state_change_to_announce(make_entry("1", "working"), done_with_background_work), "finished")
+        # The background work ending later, after the turn's end was seen, is no finish to announce.
+        self.assertIsNone(find_kind_of_state_change_to_announce(make_entry("1", "background"), make_entry("1", "idle")))
 
     def test_changes_become_pending_announcements_unless_the_tab_is_in_front(self):
         previous_entries_by_tab_identity = build_agent_session_entries_by_tab_identity(make_snapshot(
@@ -158,22 +146,22 @@ class WhichStateChangesAreAnnouncedTests(unittest.TestCase):
         snapshot = make_snapshot(make_entry("1", "asking"), make_entry("2", "done", is_in_front=True), make_entry("3", "done"),
                                  make_entry("4", "asking"))  # 4 is new: no change to announce
         self.assertEqual(add_announcements_of_state_changes([], previous_entries_by_tab_identity, snapshot, NOW), [
-            PendingVoiceAnnouncement(tab("1"), "question", NOW, NOW + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED),
-            PendingVoiceAnnouncement(tab("3"), "finished", NOW, NOW + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)])
+            PendingVoiceAnnouncement(tab("1"), "question", NOW + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED),
+            PendingVoiceAnnouncement(tab("3"), "finished", NOW + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)])
 
     def test_a_question_asked_again_during_the_wait_is_announced_once(self):
-        earlier_announcement = PendingVoiceAnnouncement(tab("1"), "question", NOW - 2, NOW + 1)
+        earlier_announcement = PendingVoiceAnnouncement(tab("1"), "question", NOW + 1)
         previous_entries_by_tab_identity = build_agent_session_entries_by_tab_identity(make_snapshot(make_entry("1", "working")))
         self.assertEqual(add_announcements_of_state_changes([earlier_announcement], previous_entries_by_tab_identity,
                                                             make_snapshot(make_entry("1", "asking")), NOW + 2),
-                         [PendingVoiceAnnouncement(tab("1"), "question", NOW + 2, NOW + 2 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)])
+                         [PendingVoiceAnnouncement(tab("1"), "question", NOW + 2 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)])
 
 
 class AnnouncementsThatAreDueTests(unittest.TestCase):
     def test_a_due_announcement_is_spoken_only_while_it_still_holds(self):
-        pending_announcements = [PendingVoiceAnnouncement(tab(tab_id), kind, NOW - 3, NOW) for tab_id, kind in (
+        pending_announcements = [PendingVoiceAnnouncement(tab(tab_id), kind, NOW) for tab_id, kind in (
             ("1", "question"), ("2", "question"), ("3", "finished"), ("4", "finished"), ("5", "question"), ("6", "question"))]
-        later_announcement = PendingVoiceAnnouncement(tab("1"), "finished", NOW - 2, NOW + 1)
+        later_announcement = PendingVoiceAnnouncement(tab("1"), "finished", NOW + 1)
         snapshot = make_snapshot(
             make_entry("1", "asking", "Planning"),
             make_entry("2", "working"),  # the prompt was answered during the wait
@@ -214,7 +202,7 @@ class AppControllerVoiceNotificationsTests(unittest.TestCase):
         return make_stand_in_app_controller_with_real_methods(
             ["follow_the_snapshot_with_voice_notifications", "speak_voice_announcements_that_are_due"],
             settings=settings, latest_snapshot_lock=threading.Lock(), latest_snapshot=None,
-            agent_session_entries_by_tab_identity_in_the_last_snapshot={}, pending_voice_announcements=[])
+            agent_session_entries_by_tab_identity_in_the_last_snapshot={}, pending_voice_announcements=[], verbose=False)
 
     def deliver(self, app_controller, snapshot, now):
         app_controller.latest_snapshot = snapshot

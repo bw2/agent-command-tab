@@ -1,5 +1,5 @@
-"""Voice notifications: an agent session that asks a question, or that finished its turn and every
-background process it ran, says so out loud, unless its tab is the one in front: in the Kokoro voice
+"""Voice notifications: an agent session that asks a question, or that finished its turn (whatever
+it left running in the background), says so out loud, unless its tab is the one in front: in the Kokoro voice
 the settings choose (kokoro_speech), or with macOS's `say` command, in the voice chosen in System
 Settings > Accessibility > Spoken Content, when they choose that or until Kokoro's files are downloaded.
 
@@ -19,15 +19,11 @@ import subprocess
 import threading
 
 from agent_command_tab.kokoro_speech import build_kokoro_helper_command
+from agent_command_tab.session_status_computation import STATES_OF_A_TURN_UNDER_WAY
 from agent_command_tab.settings_store import MACOS_SYSTEM_VOICE_CHOICE
-from agent_command_tab.snapshot_builder import session_has_background_work
 from agent_command_tab.snapshot_data_classes import find_terminal_name_of_tab_identity, iterate_agent_session_entries
 
 SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED = 3
-# The states of a session in the middle of its work. "background" is idle with background
-# processes still running; a "done" session (its turn ended while its tab wasn't in front:
-# session_status_computation.compute_session_status_from_sources) may have some running too.
-STATES_OF_A_SESSION_AT_WORK = frozenset({"working", "asking", "background"})
 SAY_COMMAND_PATH = "/usr/bin/say"
 # A speaking command that runs longer than this for each text it speaks is stopped (a stuck audio device).
 SECONDS_A_SPEAKING_COMMAND_MAY_RUN_PER_TEXT = 60
@@ -36,10 +32,10 @@ LONGEST_SPOKEN_QUESTION_LENGTH = 300
 # An MCP server's tool is named "mcp__<server>__<tool>"; only the tool's part is spoken.
 MCP_TOOL_NAME_PREFIX = "mcp__"
 
-PendingVoiceAnnouncement = collections.namedtuple("PendingVoiceAnnouncement", ["tab_identity", "kind", "noticed_at", "due_at"])
-PendingVoiceAnnouncement.__doc__ = ("A state change of the agent session in a tab (its AgentSessionEntry.tab_identity), noticed "
-                                    "at noticed_at, to announce once it has held until due_at: kind is \"question\" or "
-                                    "\"finished\" (find_kind_of_state_change_to_announce).")
+PendingVoiceAnnouncement = collections.namedtuple("PendingVoiceAnnouncement", ["tab_identity", "kind", "due_at"])
+PendingVoiceAnnouncement.__doc__ = ("A state change of the agent session in a tab (its AgentSessionEntry.tab_identity), to "
+                                    "announce once it has held until due_at: kind is \"question\" or \"finished\" "
+                                    "(find_kind_of_state_change_to_announce).")
 
 
 def session_has_voice_notifications(settings, tab_identity):
@@ -123,19 +119,11 @@ def change_voice_notifications_of_tabs(settings, tab_identities, turn_on, snapsh
     return dict(settings, voice_notifications="selected_sessions", tab_identities_with_voice_notifications=tab_identities_turned_on)
 
 
-def agent_session_is_at_work(agent_session_entry):
-    """Returns whether the agent session is in the middle of its work (STATES_OF_A_SESSION_AT_WORK),
-    or "done" with background processes still running."""
-    return (agent_session_entry.status in STATES_OF_A_SESSION_AT_WORK
-            or (agent_session_entry.status == "done" and session_has_background_work(agent_session_entry._asdict())))
-
-
 def find_kind_of_state_change_to_announce(previous_entry, entry):
-    """Returns "question" for an agent session that started asking, "finished" for one that was
-    at its work (agent_session_is_at_work) and now has finished all of it, with no process it
-    started running in the background any more, or None for any other change. A finish is "done"
-    (its turn ended while its tab wasn't in front), or "idle" after "background": the last
-    background process of a turn already seen ended.
+    """Returns "question" for an agent session that started asking, "finished" for one whose turn
+    ended while its tab wasn't in front (a turn under way, then "done":
+    session_status_computation.compute_session_status_from_sources), whatever it left running in
+    the background, or None for any other change.
 
     Args:
         previous_entry: The session's AgentSessionEntry in the previous snapshot.
@@ -143,23 +131,15 @@ def find_kind_of_state_change_to_announce(previous_entry, entry):
     """
     if entry.status == "asking" and previous_entry.status != "asking":
         return "question"
-    if session_has_background_work(entry._asdict()):
-        return None
-    if (entry.status == "done" and agent_session_is_at_work(previous_entry)) or (
-            entry.status == "idle" and previous_entry.status == "background"):
+    if entry.status == "done" and previous_entry.status in STATES_OF_A_TURN_UNDER_WAY:
         return "finished"
     return None
 
 
-def announcement_still_holds(announcement, agent_session_entry):
-    """Returns whether what a pending announcement says is still true of the agent session: it
-    still asks ("question"), or it is still at its prompt with no background work, and its tab
-    wasn't seen since the finish was noticed ("finished"; a "done" session that is seen becomes "idle")."""
-    if announcement.kind == "question":
-        return agent_session_entry.status == "asking"
-    return (agent_session_entry.status in ("done", "idle") and not session_has_background_work(agent_session_entry._asdict())
-            and (agent_session_entry.last_time_tab_was_seen is None
-                 or agent_session_entry.last_time_tab_was_seen < announcement.noticed_at))
+def announcement_still_holds(kind, agent_session_entry):
+    """Returns whether what a pending announcement of this kind says is still true of the agent
+    session: it still asks ("question"), or is still "done" ("finished"; once its tab is seen, it is idle)."""
+    return agent_session_entry.status == ("asking" if kind == "question" else "done")
 
 
 def build_agent_session_entries_by_tab_identity(snapshot):
@@ -189,7 +169,7 @@ def add_announcements_of_state_changes(pending_announcements, previous_entries_b
             continue
         pending_announcements = [announcement for announcement in pending_announcements
                                  if (announcement.tab_identity, announcement.kind) != (tab_identity, kind)]
-        pending_announcements.append(PendingVoiceAnnouncement(tab_identity, kind, now, now + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED))
+        pending_announcements.append(PendingVoiceAnnouncement(tab_identity, kind, now + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED))
     return pending_announcements
 
 
@@ -213,7 +193,7 @@ def take_announcements_that_are_due(pending_announcements, snapshot, settings, n
             continue
         entry = entries_by_tab_identity.get(announcement.tab_identity)
         if (entry is not None and session_has_voice_notifications(settings, announcement.tab_identity) and not entry.is_in_front
-                and announcement_still_holds(announcement, entry)):
+                and announcement_still_holds(announcement.kind, entry)):
             texts_to_speak.append(build_announcement_text(entry, announcement.kind))
     return texts_to_speak, announcements_still_pending
 

@@ -15,8 +15,9 @@ dependencies = [
     # Pinned: the core relies on two private names of this package (see tests/iterm2_package_internals_tests.py).
     "iterm2>=2.30,<2.31",
     # Voice notifications' speech (kokoro_speech); its model files are downloaded when they are first turned on.
-    # kokoro-onnx 0.6 installs only on Python 3.13 and earlier; on a later one the macOS voice speaks.
-    "kokoro-onnx>=0.6.1,<0.7; python_version < '3.14'",
+    # kokoro-onnx 0.6 installs only on Python 3.13 and earlier, and its onnxruntime only on macOS 13
+    # (Darwin 22) and later; elsewhere the macOS voice speaks, and the rest of the app installs.
+    "kokoro-onnx>=0.6.1,<0.7; python_version < '3.14' and platform_release >= '22'",
     "pyobjc-framework-Cocoa>=10",
 ]
 keywords = ["iterm2", "tmux", "claude-code", "codex", "ai-agents", "macos", "menu-bar", "dashboard"]

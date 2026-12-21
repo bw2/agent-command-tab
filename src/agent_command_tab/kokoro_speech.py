@@ -46,8 +46,26 @@ CURL_PATH = "/usr/bin/curl"
 
 def kokoro_is_installed():
     """Returns whether the kokoro-onnx package is installed, which it is only on Python 3.13 and
-    earlier (pyproject.toml); without it, the macOS voice speaks."""
+    earlier and macOS 13 and later (pyproject.toml); without it, the macOS voice speaks."""
     return importlib.util.find_spec("kokoro_onnx") is not None
+
+
+def explain_why_kokoro_isnt_installed(python_version, macos_version):
+    """Returns the settings window's note for a copy of the app installed without kokoro-onnx,
+    which says why: the Python it runs on is too new, the Mac's macOS was too old when the app was
+    installed, or neither (a Mac upgraded from macOS 12 since, which a reinstall gives Kokoro).
+
+    Args:
+        python_version: (major, minor) of the Python the app runs on.
+        macos_version: The Mac's macOS version, as platform.mac_ver() gives it ("12.7.4").
+    """
+    if tuple(python_version) >= (3, 14):
+        return (f"Kokoro's voices need Python 3.13 or earlier, and this copy of the app runs on Python "
+                f"{python_version[0]}.{python_version[1]}, so the macOS voice speaks.")
+    if int(macos_version.split(".")[0] or 0) < 13:
+        return f"Kokoro's voices need macOS 13 or later, and this Mac runs macOS {macos_version}, so the macOS voice speaks."
+    return ("Kokoro wasn't installed with this copy of the app (as on macOS 12 and earlier), so the macOS voice speaks. "
+            "Reinstalling the app installs it.")
 
 
 def name_kokoro_voice(voice_name):

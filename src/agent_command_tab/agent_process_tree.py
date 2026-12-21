@@ -52,6 +52,11 @@ CHILD_PROCESS_IDS_LISTED_AT_FIRST = 1024
 # Shells and wrappers that agents run commands in: the command's name is the first process
 # below them (python3 rather than the zsh that Claude Code runs it in).
 SHELL_AND_WRAPPER_PROCESS_NAMES = frozenset({"bash", "zsh", "sh", "dash", "fish", "env", "login", "sandbox-exec", "timeout"})
+# Claude Code runs git's file-watching daemon for its own git reads (`git ... fsmonitor--daemon run`
+# in a `sh -c` that ends it once Claude Code's input closes; seen with Claude Code 2.1.353), and it
+# runs for as long as the session does: a helper, not a command the agent left running in the
+# background, which would keep the session "background" and its turns from ever finishing.
+GIT_FILE_WATCHER_SUBCOMMAND = "fsmonitor--daemon"
 # The names agent programs are started as. One started inside a tab's agent (a `claude -p` or
 # `codex exec` run by its shell tool) fires the same user-level hooks, so it sets the tab's status too.
 CODEX_PROGRAM_NAME = "codex"
@@ -591,7 +596,8 @@ def choose_detached_processes_of_the_conversation(detached_processes, conversati
 
 def read_child_processes(agent_process_id, turn_is_under_way, turn_started_at, reads_resource_usage, now,
                          detached_processes_of_the_conversation=()):
-    """Returns [{"child": ProcessInfo, "command_text", "command_started_at", "is_background_shell",
+    """Returns [{"child": ProcessInfo, "command_text", "command_started_at", "is_background_shell" (never for
+    git's file watcher, GIT_FILE_WATCHER_SUBCOMMAND),
     "is_detached", "claude_code_task_id": the ID of the Claude Code task whose output file it writes
     to (find_the_claude_code_task_of_an_output_file), or None,
     "is_a_shell_writing_to_a_file_of_no_claude_code_task": whether it is a shell or wrapper with a
@@ -634,8 +640,9 @@ def read_child_processes(agent_process_id, turn_is_under_way, turn_started_at, r
                                                      else read_process_arguments_and_environment(shown_process.process_id)[0],
                                                      shown_process.name)),
             "command_started_at": command_started_at,
-            "is_background_shell": child_process_is_a_background_shell(child, shown_process, command_started_at,
-                                                                       turn_is_under_way, turn_started_at),
+            "is_background_shell": (GIT_FILE_WATCHER_SUBCOMMAND not in child_arguments
+                                    and child_process_is_a_background_shell(child, shown_process, command_started_at,
+                                                                            turn_is_under_way, turn_started_at)),
             "is_detached": False,
             "claude_code_task_id": claude_code_task_id,
             "is_a_shell_writing_to_a_file_of_no_claude_code_task": (

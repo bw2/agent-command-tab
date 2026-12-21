@@ -58,8 +58,7 @@ def session_has_background_work(session_reading):
     """Returns whether processes an agent started keep running in the background, which makes an
     idle session "background": a background task the lights count, or
     a process row in the background (a background shell or a detached job). Helpers such as a
-    language server or caffeinate don't count. session_reading is a session's reading, or an
-    AgentSessionEntry's _asdict(), which has the same two fields (voice_notifications)."""
+    language server or caffeinate don't count."""
     return (session_reading.get("background_task_count", 0) > 0
             or any(child_process.is_background_shell for child_process in session_reading.get("child_processes", ())))
 

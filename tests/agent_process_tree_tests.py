@@ -228,6 +228,22 @@ class ChildProcessTests(unittest.TestCase):
         self.assertEqual(entry["command_started_at"], 900.0)
         self.assertTrue(entry["is_background_shell"])
 
+    def test_git_file_watcher_claude_code_runs_is_a_helper_not_a_background_command(self):
+        # The shape seen below a real Claude Code: a `sh -c` that ends its command once Claude Code's
+        # input closes, running git's file-watching daemon, which lasts as long as the session.
+        wrapper, git = ProcessInfo(4, 1, "sh", 900.0), ProcessInfo(5, 4, "git", 900.1)
+        git_arguments = ["/usr/bin/git", "-c", "core.fsmonitor=", "fsmonitor--daemon", "run"]
+        wrapper_arguments = ["/bin/sh", "-c", 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher',
+                             "sh"] + git_arguments
+        with processes_below_the_agent([wrapper, git], {4: wrapper_arguments, 5: git_arguments}):
+            (entry,) = read_child_processes(1, False, None, False, NOW)
+        self.assertFalse(entry["is_background_shell"])
+        # The same wrapper running another git command between turns is a command left running.
+        other_git_arguments = ["/usr/bin/git", "fetch", "origin"]
+        with processes_below_the_agent([wrapper, git], {4: wrapper_arguments[:4] + other_git_arguments, 5: other_git_arguments}):
+            (entry,) = read_child_processes(1, False, None, False, NOW)
+        self.assertTrue(entry["is_background_shell"])
+
     def test_a_command_in_a_terminal_codex_kept_from_an_earlier_turn_goes_by_the_commands_start(self):
         # Codex runs a later turn's command in a shell started in an earlier one.
         descendants = [ProcessInfo(2, 1, "codex", 10.0), ProcessInfo(7, 2, "zsh", 20.0), ProcessInfo(8, 7, "python3", 1030.0)]

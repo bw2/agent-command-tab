@@ -7,6 +7,7 @@ item and the settings window report to.
 """
 
 import os
+import platform
 import sys
 import threading
 import time
@@ -66,13 +67,14 @@ from agent_command_tab.user_interface.screen_layout import (compute_list_window_
 from agent_command_tab.user_interface.settings_window import SettingsWindowController
 from agent_command_tab.user_interface.sidebar_panel import SidebarController
 from agent_command_tab.user_interface.talk_to_each_other_alert import build_talk_to_each_other_alert
-from agent_command_tab.kokoro_speech import (download_kokoro_files, kokoro_files_are_downloaded, kokoro_is_installed,
-                                             name_kokoro_voice)
+from agent_command_tab.kokoro_speech import (download_kokoro_files, explain_why_kokoro_isnt_installed, kokoro_files_are_downloaded,
+                                             kokoro_is_installed, name_kokoro_voice)
 from agent_command_tab.voice_notifications import (SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED, VoiceAnnouncementSpeaker,
                                                    a_kokoro_voice_is_wanted, add_announcements_of_state_changes,
                                                    build_agent_session_entries_by_tab_identity, build_commands_that_speak,
                                                    bring_tab_identities_with_voice_notifications_up_to_date,
-                                                   change_voice_notifications_of_tabs, take_announcements_that_are_due)
+                                                   change_voice_notifications_of_tabs, session_has_voice_notifications,
+                                                   take_announcements_that_are_due)
 
 SECONDS_TO_SHOW_CONNECTION_PROBLEM_BEFORE_EXITING = 10
 # How many of those sessions the alert that offers to restore them names, before "and N more".
@@ -229,6 +231,7 @@ class AppController(NSObject):
         self = objc.super(AppController, self).init()
         if self is None:
             return None
+        self.verbose = verbose  # --verbose: the voice notifications' decisions go to the output too
         self.settings = load_settings()
         # The agent tools installed (find_installed_agent_tool_names), which the menus that start
         # new agent sessions offer; None until the check that start begins has answered.
@@ -360,6 +363,9 @@ class AppController(NSObject):
         settings_up_to_date = bring_tab_identities_with_voice_notifications_up_to_date(self.settings, snapshot)
         if settings_up_to_date is not self.settings:
             self.settings_changed(settings_up_to_date)
+        entries_by_tab_identity = build_agent_session_entries_by_tab_identity(snapshot)
+        if self.verbose:
+            self.print_the_state_changes_voice_notifications_go_by(entries_by_tab_identity)
         if self.settings["voice_notifications"] != "off":
             pending_voice_announcements_before = self.pending_voice_announcements
             self.pending_voice_announcements = add_announcements_of_state_changes(
@@ -368,9 +374,23 @@ class AppController(NSObject):
             # Also when a new announcement took the place of a pending one, which the check
             # scheduled for that one would find not due yet.
             if self.pending_voice_announcements != pending_voice_announcements_before:
+                if self.verbose:
+                    print(f"voice notifications: pending {self.pending_voice_announcements}", flush=True)
                 # A little after it is due, so the time has surely come then.
                 AppHelper.callLater(SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED + 0.1, self.speak_voice_announcements_that_are_due)
-        self.agent_session_entries_by_tab_identity_in_the_last_snapshot = build_agent_session_entries_by_tab_identity(snapshot)
+        self.agent_session_entries_by_tab_identity_in_the_last_snapshot = entries_by_tab_identity
+
+    @objc.python_method
+    def print_the_state_changes_voice_notifications_go_by(self, entries_by_tab_identity):
+        """--verbose: prints each agent session whose state changed since the last snapshot, with
+        what its voice notification goes by (whether its tab is in front, when it was last seen,
+        whether it has voice notifications)."""
+        for tab_identity, entry in entries_by_tab_identity.items():
+            previous_entry = self.agent_session_entries_by_tab_identity_in_the_last_snapshot.get(tab_identity)
+            if previous_entry is not None and previous_entry.status != entry.status:
+                print(f"voice notifications: {tab_identity} ({entry.tab_title}) {previous_entry.status} -> {entry.status}, "
+                      f"in front: {entry.is_in_front}, last seen: {entry.last_time_tab_was_seen}, now: {time.time():.1f}, "
+                      f"has voice notifications: {session_has_voice_notifications(self.settings, tab_identity)}", flush=True)
 
     @objc.python_method
     def speak_voice_announcements_that_are_due(self):
@@ -380,6 +400,9 @@ class AppController(NSObject):
             snapshot = self.latest_snapshot
         texts_to_speak, self.pending_voice_announcements = take_announcements_that_are_due(
             self.pending_voice_announcements, snapshot, self.settings, time.time())
+        if self.verbose:
+            print(f"voice notifications: check at {time.time():.1f} speaks {texts_to_speak}; still pending "
+                  f"{self.pending_voice_announcements}", flush=True)
         for text in texts_to_speak:
             self.voice_announcement_speaker.speak(text, self.settings["voice_of_voice_notifications"])
 
@@ -396,15 +419,15 @@ class AppController(NSObject):
         Kokoro voice, unless they are downloaded or being downloaded; the settings window's General
         note follows the download. A download that failed is tried again at the next settings
         change or start of the app. In turn: while no Kokoro voice is wanted, the note says nothing
-        (a download under way goes on); without kokoro-onnx (Python 3.14 and later), it says so;
+        (a download under way goes on); without kokoro-onnx (Python 3.14 and later, macOS 12 and
+        earlier: explain_why_kokoro_isnt_installed), it says why;
         once the files are there, it says nothing."""
         if not a_kokoro_voice_is_wanted(settings):
             self.settings_window_controller.show_kokoro_download_status("")
             return
         if not kokoro_is_installed():
             self.settings_window_controller.show_kokoro_download_status(
-                f"Kokoro's voices need Python 3.13 or earlier, and this copy of the app runs on Python "
-                f"{sys.version_info.major}.{sys.version_info.minor}, so the macOS voice speaks.")
+                explain_why_kokoro_isnt_installed(sys.version_info[:2], platform.mac_ver()[0]))
             return
         if kokoro_files_are_downloaded(KOKORO_FOLDER):
             self.settings_window_controller.show_kokoro_download_status("")

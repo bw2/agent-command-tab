@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from agent_command_tab.kokoro_speech import (KOKORO_ENGLISH_VOICE_NAMES, describe_kokoro_voice, download_kokoro_files,
-                                             kokoro_files_are_downloaded)
+                                             explain_why_kokoro_isnt_installed, kokoro_files_are_downloaded)
 
 
 def make_release_folder(folder, contents_by_file_name):
@@ -16,6 +16,15 @@ def make_release_folder(folder, contents_by_file_name):
             release_file.write(contents)
     return (pathlib.Path(folder).as_uri(),
             [(file_name, len(contents), hashlib.sha256(contents).hexdigest()) for file_name, contents in contents_by_file_name.items()])
+
+
+class WhyKokoroIsntInstalledTests(unittest.TestCase):
+    def test_the_note_names_what_kept_kokoro_out(self):
+        self.assertIn("need Python 3.13 or earlier, and this copy of the app runs on Python 3.14",
+                      explain_why_kokoro_isnt_installed((3, 14), "26.1"))
+        self.assertIn("need macOS 13 or later, and this Mac runs macOS 12.7.4", explain_why_kokoro_isnt_installed((3, 13), "12.7.4"))
+        # macOS 13 or later now, with a Python Kokoro installs on: the app was installed before an upgrade.
+        self.assertIn("Reinstalling the app installs it", explain_why_kokoro_isnt_installed((3, 12), "13.0"))
 
 
 class KokoroVoiceTitlesTests(unittest.TestCase):
