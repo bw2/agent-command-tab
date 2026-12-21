@@ -6,7 +6,6 @@ outside every tab, and the row goes by that session
 import json
 import os
 import tempfile
-import time
 import unittest
 import unittest.mock
 
@@ -75,11 +74,21 @@ class BackgroundSessionATabShowsTests(unittest.TestCase):
         self.assertEqual((row.status, row.agent_session_name, row.tab_title), ("asking", "commit-json-hpp-fix", "commit-json-hpp-fix"))
         self.assertFalse(row.can_be_paused_while_it_runs)
 
-    def test_the_background_sessions_hook_events_are_the_tabs(self):
+    def test_the_row_goes_by_the_background_sessions_own_report_rather_than_the_tabs_value_in_iterm2(self):
+        # The value the tab's own process left in iTerm2, which nothing changes while it only shows
+        # the background session; nor does a question asked before the app started count by its hook event.
+        self.core.gathered_windows[0]["tabs"][0]["first_session"].update(status_set_in_iterm2="idle", status="idle")
+        self.core.note_hook_event(make_event("PermissionRequest", BACKGROUND_PROCESS_ID, sent_at=1.0))
+        self.write_session_file(BACKGROUND_PROCESS_ID, {"kind": "bg", "jobId": JOB_ID, "status": "waiting", "waitingFor": "input needed"})
+        self.assertEqual(self.publish().status, "asking")
+        self.write_session_file(BACKGROUND_PROCESS_ID, {"kind": "bg", "jobId": JOB_ID, "status": "busy"})  # answered
+        self.assertEqual(self.publish().status, "working")
+
+    def test_its_status_is_tracked_though_the_tabs_own_process_is_the_job_in_front(self):
         self.publish()
-        self.core.note_hook_event(make_event("PermissionRequest", BACKGROUND_PROCESS_ID, sent_at=time.time()))
+        self.assertEqual(self.core.session_tracking_by_session_id["s1"]["status_value"], "working")
+        self.write_session_file(BACKGROUND_PROCESS_ID, {"kind": "bg", "jobId": JOB_ID, "status": "waiting", "waitingFor": "input needed"})
         self.publish()
-        # Tracked though the tab's own process, not the background session's, is the job in front.
         self.assertEqual(self.core.session_tracking_by_session_id["s1"]["status_value"], "waiting")
 
     def test_the_tabs_agent_stays_its_own_process_while_no_running_background_session_is_named(self):

@@ -2263,8 +2263,9 @@ class DashboardCore:
         iTerm2's value still says working (find_when_the_hooks_ended_the_turn), unless Claude
         Code's own report says the turn goes on (claude_code_reports_the_turn_going_on), and so
         does Claude Code's own idle (claude_code_reports_the_turn_over), which ends no turn
-        unless the hooks reported one. In a terminal that reports no agent status (tmux), the
-        agent's own report stands in for the status (read_own_status_value_of_the_tabs_agent).
+        unless the hooks reported one. In a terminal that reports no agent status (tmux), and for a
+        tab that shows a Claude Code background session (follow_the_background_sessions_that_tabs_show),
+        the agent's own report stands in for the status (read_own_status_value_of_the_tabs_agent).
         The tracking is kept by tab, with the process ID of the agent it is of ("agent_process_id"):
         another agent in the tab starts with only the time the tab was last seen, and its row
         without the state the last agent's showed (displayed_state_by_session_id)."""
@@ -2310,11 +2311,19 @@ class DashboardCore:
                     status_set_in_iterm2_and_since = (first_session["status_set_in_iterm2"], now,
                                                       now if status_set_in_iterm2_and_since is not None else float("-inf"))
                     self.status_set_in_iterm2_and_since_by_session_id[session_id] = status_set_in_iterm2_and_since
-                first_session["status"], iterm2s_value_counts_again_for_the_state_its_own_agent_reports = (
-                    self.choose_status_value_of_the_tabs_own_agent(
-                        session_id, first_session, previous_tracking, status_set_in_iterm2_changed)
-                    if terminal_reports_agent_status else (self.read_own_status_value_of_the_tabs_agent(session_id), False))
-                if terminal_reports_agent_status and agent_process_id:
+                # iTerm2's value for a tab that shows a Claude Code background session is the tab's own
+                # process's, which only shows it (follow_the_background_sessions_that_tabs_show): such a
+                # row goes by the background session's own report, as in a terminal that reports none.
+                status_goes_by_the_terminal = terminal_reports_agent_status and not (agent_session or {}).get("process_id_that_shows_it")
+                if status_goes_by_the_terminal:
+                    self.own_status_value_by_session_id.pop(session_id, None)  # left by a background session the tab showed
+                    first_session["status"], iterm2s_value_counts_again_for_the_state_its_own_agent_reports = (
+                        self.choose_status_value_of_the_tabs_own_agent(
+                            session_id, first_session, previous_tracking, status_set_in_iterm2_changed))
+                else:
+                    first_session["status"] = self.read_own_status_value_of_the_tabs_agent(session_id)
+                    iterm2s_value_counts_again_for_the_state_its_own_agent_reports = False
+                if status_goes_by_the_terminal and agent_process_id:
                     hook_state_of_the_agent = self.hook_state_by_agent_process_id.get(agent_process_id)
                     status_value_the_hooks_report, hooks_reported_it_at = find_status_value_the_hooks_report(hook_state_of_the_agent)
                     if status_value_the_hooks_report is not None and hooks_reported_it_at > status_set_in_iterm2_and_since[1]:
@@ -2714,8 +2723,10 @@ class DashboardCore:
         can go on to show another background session, which nothing read here tells, so the row
         goes by the one the session file names.
 
-        The entry keeps the tab's own process as "process_id_that_shows_it". Such a row can't be
-        paused (build_computer_snapshot): the pause would stop a process the daemon runs.
+        The entry keeps the tab's own process as "process_id_that_shows_it". Such a row goes by the
+        background session's own report rather than by the tab's value in iTerm2, which is the tab's
+        own process's (update_session_tracking), and it can't be paused (build_computer_snapshot):
+        the pause would stop a process the daemon runs.
         """
         # Only the records of background sessions have an "id".
         background_process_id_by_config_folder_and_job_id = {
@@ -3626,7 +3637,8 @@ class DashboardCore:
     async def watch_the_own_status_of_agents_whose_terminal_reports_none(self):
         """Asks for a snapshot when the own report of an agent whose terminal reports no status
         for it changes: in a terminal that reports no agent status (tmux,
-        read_status_value_of_the_tabs_own_agent), and a Claude Code tab iTerm2 has no status for
+        read_status_value_of_the_tabs_own_agent), a tab that shows a Claude Code background session
+        (update_session_tracking), and a Claude Code tab iTerm2 has no status for
         (after iTerm2 restarted, read_the_own_status_of_claude_agents_iterm2_reports_none_for).
         Nothing else tells the core when Claude Code's session file changes. Read every
         SECONDS_BETWEEN_OWN_STATUS_READINGS, which also asks for a snapshot once Claude Code's own
