@@ -19,12 +19,14 @@ import subprocess
 import sys
 import tempfile
 
+from agent_command_tab.kokoro_speech import KOKORO_ENGLISH_VOICE_NAMES
 from agent_command_tab.list_sorting import LIST_SORT_ORDERS  # the Sort pop-up's choices
 
 SETTINGS_FOLDER = os.path.expanduser("~/Library/Application Support/agent-command-tab")
 # The app's folder before it was renamed from llm-sidebar-dashboard to AgentCommandTab.
 SETTINGS_FOLDER_OF_THE_OLD_NAME = os.path.expanduser("~/Library/Application Support/llm-sidebar-dashboard")
 SETTINGS_FILE_PATH = os.path.join(SETTINGS_FOLDER, "settings.json")
+KOKORO_FOLDER = os.path.join(SETTINGS_FOLDER, "kokoro")  # Kokoro's downloaded model and voices (kokoro_speech)
 # Reading the shell's start-up files can take several seconds (7.7 for one .bash_profile)
 SECONDS_TO_WAIT_FOR_THE_LOGIN_SHELL = 20
 # The shells whose syntax the login shell check uses (`-i -l -c` and "$1"); fish, tcsh and csh take
@@ -46,6 +48,13 @@ SHOW_AS_CHOICES = ["popup", "sidebar", "window"]
 GLOBAL_SHORTCUT_CHOICES = ["shift_command_tab", "command_fn_tab", "off"]
 # The app's look: auto follows macOS's Light or Dark setting.
 APPEARANCE_CHOICES = ["auto", "dark", "light"]
+# Which agent sessions announce out loud that they ask a question or finished their turn
+# (voice_notifications): none; those whose tabs are in tab_identities_with_voice_notifications; or all.
+VOICE_NOTIFICATIONS_CHOICES = ["off", "selected_sessions", "all_sessions"]
+# The voice they speak in: one of Kokoro's English voices (kokoro_speech), or macOS's own voice (the
+# `say` command's, which is the one chosen in System Settings > Accessibility > Spoken Content).
+MACOS_SYSTEM_VOICE_CHOICE = "macos_system_voice"
+VOICE_OF_VOICE_NOTIFICATIONS_CHOICES = KOKORO_ENGLISH_VOICE_NAMES + [MACOS_SYSTEM_VOICE_CHOICE]
 # The actions that ask "Are you sure?" with a "Remember my choice" checkbox: a Yes with it checked
 # puts the action in actions_that_run_without_asking. "kill" is Kill
 # session; "kill_process", a sub row's Kill, "kill_with_the_delete_key", the Delete key's kill of
@@ -76,7 +85,8 @@ LIST_COLUMNS = ["state", "context_tokens", "created_time", "existence_duration",
 REMOVED_LIST_COLUMNS = ["state_duration"]
 # The settings whose value is one of a fixed list of choices.
 CHOICES_BY_SETTING_NAME = {"show_as": SHOW_AS_CHOICES, "global_shortcut": GLOBAL_SHORTCUT_CHOICES, "appearance": APPEARANCE_CHOICES,
-                           "sidebar_edge": SIDEBAR_EDGES, "sidebar_mode": SIDEBAR_MODES, "list_sort_order": LIST_SORT_ORDERS}
+                           "sidebar_edge": SIDEBAR_EDGES, "sidebar_mode": SIDEBAR_MODES, "list_sort_order": LIST_SORT_ORDERS,
+                           "voice_notifications": VOICE_NOTIFICATIONS_CHOICES, "voice_of_voice_notifications": VOICE_OF_VOICE_NOTIFICATIONS_CHOICES}
 
 DEFAULT_SETTINGS = {
     "show_as": "popup",
@@ -104,6 +114,15 @@ DEFAULT_SETTINGS = {
     "shown_columns": ["context_tokens", "state", "time_since_last_message"],
     "idle_tabs_are_hidden": False,  # the Hide Idle / Show Idle button at the top of the list
     "search_is_case_sensitive": False,  # the "aA" checkbox beside the search box at the top of the list
+    "voice_notifications": "off",
+    "voice_of_voice_notifications": "af_heart",
+    # The tabs whose agent sessions have voice notifications on while voice_notifications is
+    # "selected_sessions" (each row's speaker icon, or its menu's Enable voice notifications), each by
+    # a name no later tab gets (snapshot_data_classes.build_tab_identity). While it is "all_sessions",
+    # the tab of every listed agent session is added, so a switch to "selected_sessions" keeps those
+    # sessions' notifications on. A closed tab is taken out
+    # (voice_notifications.bring_tab_identities_with_voice_notifications_up_to_date).
+    "tab_identities_with_voice_notifications": [],
 }
 
 
@@ -128,6 +147,8 @@ def is_valid_setting_value(name, value):
         return value is None or (frame_is_valid(value) and value[2] >= smallest_width and value[3] >= smallest_height)
     if name == "shown_columns":
         return isinstance(value, list) and all(column_name in LIST_COLUMNS for column_name in value)
+    if name == "tab_identities_with_voice_notifications":
+        return isinstance(value, list) and all(isinstance(tab_identity, str) for tab_identity in value)
     if name == "sidebar_width":
         return is_number(value) and SMALLEST_SIDEBAR_WIDTH <= value <= LARGEST_SIDEBAR_WIDTH
     if name == "agent_tools":

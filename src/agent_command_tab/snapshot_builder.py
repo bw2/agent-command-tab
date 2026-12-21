@@ -6,6 +6,8 @@ into a ComputerSnapshot.
 
 Shape of a gathered window (see Iterm2TerminalBackend.gather_windows and tmux_terminal_backend.build_gathered_windows):
     {"window_id": str, "terminal_name": "iTerm2" or "tmux",
+     "server_started_at": str, or missing (tmux only: when its server started, which a new server's
+         reused IDs differ by),
      "frame": (x, y, width, height), or None for a terminal whose windows have no frame of their own (tmux),
      "title": str, "title_override_format": str or None (the title its user gave it),
      "tabs": [{"tab_id": str, "title": str, "title_override_format": str or None,
@@ -25,11 +27,12 @@ import os
 
 from agent_command_tab.agent_adapters import find_agent_tool_adapter_for_tab
 from agent_command_tab.monitor_assignment import assign_windows_to_monitors_by_largest_overlap
-from agent_command_tab.session_status_computation import (CLAUDE_AGENTS_STATUSES_TO_STATES,
+from agent_command_tab.open_tool_call_reading import CLAUDE_CODE_QUESTION_TOOL_NAME
+from agent_command_tab.session_status_computation import (CLAUDE_AGENTS_STATUSES_TO_STATES, STATES_OF_A_TURN_UNDER_WAY,
                                                           compute_session_status_from_sources,
                                                           map_iterm2_status_value_to_state)
 from agent_command_tab.snapshot_data_classes import (AgentSessionEntry, ComputerSnapshot, MonitorEntry,
-                                                     WindowEntry)
+                                                     WindowEntry, build_tab_identity)
 
 PLACEHOLDER_MONITOR = {"monitor_id": "unknown", "name": "", "frame": (0, 0, 0, 0), "visible_frame": (0, 0, 0, 0)}
 # A tool call open this long in the conversation file makes a working agent "running". The file is read every
@@ -55,7 +58,8 @@ def session_has_background_work(session_reading):
     """Returns whether processes an agent started keep running in the background, which makes an
     idle session "background": a background task the lights count, or
     a process row in the background (a background shell or a detached job). Helpers such as a
-    language server or caffeinate don't count."""
+    language server or caffeinate don't count. session_reading is a session's reading, or an
+    AgentSessionEntry's _asdict(), which has the same two fields (voice_notifications)."""
     return (session_reading.get("background_task_count", 0) > 0
             or any(child_process.is_background_shell for child_process in session_reading.get("child_processes", ())))
 
@@ -85,6 +89,36 @@ def choose_tool_the_agent_is_waiting_on(state, session_reading, now):
     if open_tool_started_at is not None and now - open_tool_started_at >= SECONDS_BEFORE_AN_OPEN_TOOL_CALL_SHOWS_AS_RUNNING:
         return open_tool_call["open_tool_name"], open_tool_started_at
     return None
+
+
+# Open tool calls an asking agent's permission prompt is never named for: a call that runs another
+# agent (the prompt is then that agent's, for a call of its own, which the main conversation file
+# doesn't hold), and a question call (AskUserQuestion) whose question couldn't be read.
+TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR = frozenset({"Agent", "Task", CLAUDE_CODE_QUESTION_TOOL_NAME})
+
+
+def find_what_an_asking_agent_asks(state, session_reading, permission_prompts_are_for_the_open_tool_call):
+    """Returns (question text, the tool a permission prompt is for) of an asking agent session, from
+    the open tool call its conversation file last showed (open_tool_call_reading): the first question
+    of an open AskUserQuestion call, else, for a tool whose permission prompts are for its open call
+    (AgentToolAdapter.permission_prompts_are_for_the_open_tool_call), that call's tool, unless it is
+    one of TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR. ("", "") when the session isn't asking, or
+    the file doesn't tell."""
+    if state != "asking":
+        return "", ""
+    open_tool_call = session_reading.get("open_tool_call") or {}
+    question_text = open_tool_call.get("open_tool_question_text") or ""
+    if question_text:
+        return question_text, ""
+    open_tool_name = open_tool_call.get("open_tool_name") or ""
+    if permission_prompts_are_for_the_open_tool_call and open_tool_name not in TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR:
+        return "", open_tool_name
+    return "", ""
+
+
+def build_tab_identity_of_gathered_tab(gathered_window, gathered_tab):
+    """Returns the gathered tab's snapshot_data_classes.build_tab_identity name."""
+    return build_tab_identity(gathered_window["terminal_name"], gathered_tab["tab_id"], gathered_window.get("server_started_at"))
 
 
 def build_folder_display_name(folder_path):
@@ -283,9 +317,9 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
           and claude_agent_record.get("status") in CLAUDE_AGENTS_STATUSES_TO_STATES):
         # iTerm2 has no status for the tab, neither its variable nor its tab bar's (the core reads
         # that when the variable is empty): Claude Code's own report, which the core reads again from
-        # its session file for each snapshot. It can't tell "done" from "idle" (only a turn end
-        # the tracking recorded does, below), and the screen check behind an answered "asking"
-        # doesn't run.
+        # its session file for each snapshot. It can't tell "done" from "idle" by itself: a turn end
+        # the tracking recorded does, below, and so does the row's last state, when its own report
+        # goes from a turn under way to idle. The screen check behind an answered "asking" doesn't run.
         state = CLAUDE_AGENTS_STATUSES_TO_STATES[claude_agent_record["status"]]
         if claude_agent_record["status"] == "shell" and session_reading.get("hooks_report_background_tasks_after_the_turn"):
             state = "idle"  # its turn is over, and its background tasks run
@@ -295,6 +329,15 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
                 session_id == seen_session_id, None)[0] == "done":
             # Its turn's end was recorded while iTerm2 still had a status for the tab, and the tab
             # wasn't seen since: the turn goes on waiting to be seen, as it did under that status.
+            state, reason = "done", "turn finished"
+        elif state == "idle" and session_id != seen_session_id and previous_displayed_state is not None and (
+                previous_displayed_state.state in STATES_OF_A_TURN_UNDER_WAY
+                or (previous_displayed_state.state == "done"
+                    and (last_time_the_finished_turn_was_seen_or_cleared is None
+                         or last_time_the_finished_turn_was_seen_or_cleared < previous_displayed_state.since))):
+            # A turn its own report showed under way ended while the tab wasn't seen: it waits to
+            # be seen, as "done" does under iTerm2's status, until the tab is seen or its finished
+            # turn is cleared with /clear.
             state, reason = "done", "turn finished"
         status_since = compute_displayed_state_since(state, now, previous_displayed_state, now)
     else:
@@ -322,6 +365,8 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
     running_tool = choose_tool_the_agent_is_waiting_on(state, session_reading, now)
     if running_tool is not None and not reason:  # its reason names what running_tool_name names
         reason = f"running {running_tool[0]}"
+    question_text, tool_the_permission_prompt_is_for = find_what_an_asking_agent_asks(
+        state, session_reading, agent_session["adapter"].permission_prompts_are_for_the_open_tool_call)
     return AgentSessionEntry(
         tab_id=gathered_tab["tab_id"],
         session_id=session_id,
@@ -348,6 +393,8 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
         background_task_count=session_reading.get("background_task_count", 0),
         child_processes=session_reading.get("child_processes", ()),
         last_message_at=session_reading.get("last_message_at"),
+        question_text=question_text,
+        tool_the_permission_prompt_is_for=tool_the_permission_prompt_is_for,
     )
 
 
@@ -445,11 +492,12 @@ def build_computer_snapshot(gathered_windows, agent_sessions, monitors, window_o
         for gathered_tab in gathered_window["tabs"]:
             first_session = gathered_tab.get("first_session")
             agent_session = agent_sessions.get(first_session["session_id"]) if first_session else None
+            tab_identity = build_tab_identity_of_gathered_tab(gathered_window, gathered_tab)
             if agent_session is None:
                 if first_session and first_session["session_id"] in exited_agent_sessions_by_session_id:
                     agent_session_entries.append(build_exited_agent_session_entry(
                         *exited_agent_sessions_by_session_id[first_session["session_id"]], highlighted_session_id, gathered_tab,
-                        session_tracking_by_session_id.get(first_session["session_id"])))
+                        session_tracking_by_session_id.get(first_session["session_id"]))._replace(tab_identity=tab_identity))
                 continue
             agent_session_entries.append(build_agent_session_entry(
                 gathered_tab, agent_session, claude_agents_by_process_id.get(agent_session["process_id"]),
@@ -460,7 +508,8 @@ def build_computer_snapshot(gathered_windows, agent_sessions, monitors, window_o
                     can_be_paused_while_it_runs=(gathered_window["terminal_name"] != "tmux"
                                                  and not agent_session.get("process_id_that_shows_it")),
                     turns_run_outside_the_tab=turns_of_the_agent_run_outside_its_tab(
-                        session_readings_by_session_id.get(first_session["session_id"]), agent_session["process_id"])))
+                        session_readings_by_session_id.get(first_session["session_id"]), agent_session["process_id"]),
+                    tab_identity=tab_identity))
         if agent_session_entries:
             window_entry = build_window_entry(gathered_window, agent_session_entries)
             terminal_and_title = (window_entry.terminal_name, window_entry.title)
@@ -489,4 +538,7 @@ def build_computer_snapshot(gathered_windows, agent_sessions, monitors, window_o
                           if monitor_index_by_window_id.get(window_id, menu_bar_monitor_index) == monitor_index),
         ))
     return ComputerSnapshot(computer_id=computer_id, computer_name=computer_name, taken_at=now,
-                            monitors=tuple(monitor_entries), hooks_status_per_agent_tool=tuple(hooks_status_per_agent_tool))
+                            monitors=tuple(monitor_entries), hooks_status_per_agent_tool=tuple(hooks_status_per_agent_tool),
+                            open_tab_identities=tuple(build_tab_identity_of_gathered_tab(gathered_window, gathered_tab)
+                                                      for gathered_window in gathered_windows
+                                                      for gathered_tab in gathered_window["tabs"]))

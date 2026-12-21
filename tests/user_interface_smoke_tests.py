@@ -137,6 +137,10 @@ class RecordingOwner:
         # The list's questions to the core about conversations: [(text, is case sensitive, on_answer)];
         # a test answers one with answer_conversation_search.
         self.conversation_searches = []
+        self.voice_notification_changes = []  # (tab identities, whether they are turned on)
+
+    def change_voice_notifications_of_tabs(self, tab_identities, turn_on):
+        self.voice_notification_changes.append((tab_identities, turn_on))
 
     def search_is_case_sensitive_chosen(self, search_is_case_sensitive):
         self.search_is_case_sensitive_choices.append(search_is_case_sensitive)
@@ -265,7 +269,7 @@ def read_drawn_color_components(bitmap, scale, x, y_from_the_top):
 def make_entry(tab_id, title, status, tool="Claude Code", is_in_front=False):
     return make_agent_session_entry(f"s{tab_id}", title, tab_id=tab_id, agent_session_name=title, agent_tool_name=tool,
                                     status=status, status_since=0.0, is_in_front=is_in_front,
-                                    slash_commands=("/compact", "/clear"))
+                                    slash_commands=("/compact", "/clear"), tab_identity=f"iTerm2:{tab_id}")
 
 
 class MenuThatRecordsWhereItWouldOpen(NSMenu):
@@ -1775,9 +1779,39 @@ class UserInterfaceSmokeTests(unittest.TestCase):
                           "Restore sessions…", "---", "Close window"])
         self.assertEqual(self.build_right_click_menu_titles(1),
                          ["Show tab", "Rename", "Duplicate this tab", "Move to window", "Move to new window", "---",
-                          "Session info", "Copy contact info", "---",
+                          "Session info", "Copy contact info", "Enable voice notifications", "---",
                           "Pause session", "---", "Save session", "Restore sessions…", "---",
                           "/compact", "/clear", "Kill session"])
+
+    def test_the_speaker_column_shows_with_selected_sessions_and_a_click_on_it_or_the_menu_changes_a_tab(self):
+        self.list_controller.apply_snapshot(make_sample_snapshot())  # row 1 is tab "1", row 2 tab "2"
+        self.window.contentView().layoutSubtreeIfNeeded()
+        self.assertTrue(self.lay_out_row_view(1).column_views["voice_notifications_icon"].isHidden())  # Off
+        self.list_controller.set_voice_notification_settings("selected_sessions", ["iTerm2:1"])
+        self.window.contentView().layoutSubtreeIfNeeded()
+        speaker_views = [self.lay_out_row_view(row).column_views["voice_notifications_icon"] for row in (1, 2)]
+        self.assertEqual([(view.isHidden(), view.image() is not None) for view in speaker_views], [(False, True), (False, False)])
+        self.assertEqual([view.toolTip().split(".")[0].split(":")[0] for view in speaker_views],
+                         ["Voice notifications are on", "Voice notifications are off for this session"])
+        # A press on the column of tab "2" turns its notifications on; one on its name doesn't.
+        speaker_view = speaker_views[1]
+        speaker_center_in_the_window = speaker_view.convertPoint_toView_(
+            (speaker_view.bounds().size.width / 2, speaker_view.bounds().size.height / 2), None)
+        self.assertTrue(self.list_controller.change_voice_notifications_of_the_row_under_a_click(
+            make_mouse_event(self.window, NSEventTypeLeftMouseDown, speaker_center_in_the_window)))
+        name_field = self.lay_out_row_view(2).name_text_field
+        self.assertFalse(self.list_controller.change_voice_notifications_of_the_row_under_a_click(make_mouse_event(
+            self.window, NSEventTypeLeftMouseDown, name_field.convertPoint_toView_((2, 2), None))))
+        self.assertEqual(self.owner.voice_notification_changes, [(["iTerm2:2"], True)])
+        # Tab "1" has them on: its menu disables them.
+        disable_item = self.build_right_click_menu_items_by_title(1)["Disable voice notifications"]
+        self.list_controller.menuChangeVoiceNotifications_(disable_item)
+        self.assertEqual(self.owner.voice_notification_changes[-1], (["iTerm2:1"], False))
+        # With all sessions, the column hides, and the menu still offers to disable them.
+        self.list_controller.set_voice_notification_settings("all_sessions", ["iTerm2:1"])
+        self.window.contentView().layoutSubtreeIfNeeded()
+        self.assertTrue(self.lay_out_row_view(1).column_views["voice_notifications_icon"].isHidden())
+        self.assertIn("Disable voice notifications", self.build_right_click_menu_titles(2))
 
     def test_session_info_and_copy_contact_info_in_the_tab_menu(self):
         self.list_controller.apply_snapshot(make_sample_snapshot_with_changes_by_tab_id(
@@ -1838,7 +1872,7 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         exited_tab_menu_titles = self.build_right_click_menu_titles(6)
         save_position = exited_tab_menu_titles.index("Save session")
         self.assertEqual(exited_tab_menu_titles[save_position - 2:save_position + 3],
-                         ["Copy contact info", "---", "Save session", "Restore sessions…", "---"])
+                         ["Enable voice notifications", "---", "Save session", "Restore sessions…", "---"])
 
     def test_the_bottom_bars_save_button_saves_the_selected_rows_sessions_or_every_session_while_no_row_is_selected(self):
         panel = self.dropdown_panel_controller
@@ -2149,7 +2183,8 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         self.select_rows(3, 4)  # codex-review (done) and the second window (two idle tabs)
         self.assertEqual(self.build_right_click_menu_titles(4),
                          ["Pause 3 sessions", "---", "Save 3 sessions", "Restore sessions…", "---", "/compact 3 sessions",
-                          "/clear 3 sessions", "Kill 3 sessions", "---", "Talk to each other…"])
+                          "/clear 3 sessions", "Kill 3 sessions", "---", "Talk to each other…", "---",
+                          "Enable voice notifications"])
         self.assertEqual(self.build_right_click_menu_items_by_title(4)["/compact 3 sessions"].toolTip(),
                          COMPACT_IN_THE_MENU_OF_SEVERAL_ROWS_TOOL_TIP)  # all at their prompt: what it does, alone
         self.select_rows(0, 1)  # a window and one of its tabs: each session counts once

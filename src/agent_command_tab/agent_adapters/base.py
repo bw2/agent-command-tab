@@ -88,6 +88,10 @@ class AgentToolAdapter:
             MESSAGES_THROUGH_CODEX_QUEUE, or None when other sessions have no way to.
         can_resume_conversations: Whether a saved session of the tool can be resumed later
             (build_launch_command_to_resume; Save session).
+        permission_prompts_are_for_the_open_tool_call: Whether, while the tool asks for permission,
+            the open tool call its conversation file shows (read_open_tool_call) is the call the
+            permission is for, under a name a person knows ("Bash"), so a voice notification can
+            name it (voice_notifications).
     """
 
     agent_tool_name = ""
@@ -103,6 +107,7 @@ class AgentToolAdapter:
     slash_command_refused_during_a_turn_pattern = None
     how_other_agent_sessions_send_it_messages = None
     can_resume_conversations = False
+    permission_prompts_are_for_the_open_tool_call = False
 
     async def find_conversation_id(self, agent_process_id, claude_agent_record):
         """Returns the ID of the conversation the agent process is in, or None if unknown.

@@ -165,6 +165,20 @@ class GatheringTests(unittest.TestCase):
             self.assertEqual([gathered_window["window_id"] for gathered_window in asyncio.run(core.gather_every_terminals_windows())],
                              ["$1"])
 
+    def test_a_gather_knows_the_open_tabs_of_the_terminals_it_read_and_of_those_that_dont_run(self):
+        core, iterm2, tmux = make_core()
+        self.assertEqual(core.terminal_names_whose_open_tabs_are_known, ("iTerm2", "tmux"))
+        iterm2.connected, iterm2.runs_without_a_connection = False, True  # iTerm2 runs, not connected (yet)
+        asyncio.run(core.gather_every_terminals_windows())
+        self.assertEqual(core.terminal_names_whose_open_tabs_are_known, ("tmux",))  # iTerm2's tabs are open, but not known
+        iterm2.runs_without_a_connection = False  # iTerm2 quit: it has no tabs
+        asyncio.run(core.gather_every_terminals_windows())
+        self.assertEqual(core.terminal_names_whose_open_tabs_are_known, ("iTerm2", "tmux"))
+        tmux.gather_error = TerminalRequestFailed("the server is busy")
+        with unittest.mock.patch("sys.stderr"):  # where the failure is printed
+            asyncio.run(core.gather_every_terminals_windows())
+        self.assertEqual(core.terminal_names_whose_open_tabs_are_known, ("iTerm2",))
+
     def test_saved_frames_wait_for_a_terminal_with_frames(self):
         core = DashboardCore(lambda snapshot: None, lambda message: None)
         tmux = StandInTerminalBackend("tmux", [make_gathered_window_with_one_claude_tab("tmux", "$1", "@1", "%1", 101)], shows_windows_through_clients=True)

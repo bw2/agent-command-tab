@@ -44,9 +44,11 @@ FIELD_SEPARATOR = "\x1f"  # between the fields of one line of tmux's output: nam
 # window_last_flag the window that tmux's last-window command goes back to in its session: a peek
 # puts all four back. automatic-rename is the value in effect for the window, its own or the one
 # every window inherits: find_ids_of_windows_renamed_by_their_user asks tmux which, where it is off.
+# start_time is the server's: a new server gives its window IDs out again, from @0, so a setting
+# kept for a tab names the server too (snapshot_data_classes.build_tab_identity).
 PANE_FIELD_NAMES = ("session_id", "session_name", "session_created", "window_id", "window_active", "automatic-rename",
                     "window_name", "pane_id", "pane_index", "pane_pid", "pane_current_path", "pane_current_command", "pane_active",
-                    "pane_last", "window_zoomed_flag", "window_last_flag")
+                    "pane_last", "window_zoomed_flag", "window_last_flag", "start_time")
 # client_name is what switch-client -c takes: the client's terminal ("/dev/ttys004"), or
 # "client-<its process ID>" for a control mode client run without a terminal, whose client_tty is empty.
 # client_last_session is the name of the session the client showed before the one it shows, where
@@ -234,7 +236,7 @@ def build_gathered_windows(pane_records, ids_of_windows_renamed_by_their_user, d
             gathered_windows_by_session_id[session_id] = {
                 "window_id": session_id, "terminal_name": TMUX_TERMINAL_NAME, "frame": None, "title": session_name,
                 "title_override_format": None if session_name == session_id.lstrip("$") else session_name, "tabs": [],
-                "selected_tab_id": None}
+                "selected_tab_id": None, "server_started_at": pane_record.get("start_time")}
         if pane_record["window_active"] == "1":
             gathered_windows_by_session_id[session_id]["selected_tab_id"] = window_id
         first_pane_record = first_pane_record_by_window_id.get(window_id)

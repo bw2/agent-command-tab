@@ -15,8 +15,9 @@ from AppKit import (NSApp, NSAttributedString, NSBackingStoreBuffered, NSBezierP
 from Foundation import NSURL
 from PyObjCTools import AppHelper
 
-from agent_command_tab.settings_store import (LIST_COLUMNS, SMALLEST_WINDOW_SIZES, is_valid_setting_value,
-                                              replace_agent_tool_field)
+from agent_command_tab.kokoro_speech import KOKORO_ENGLISH_VOICE_NAMES, describe_kokoro_voice
+from agent_command_tab.settings_store import (LIST_COLUMNS, MACOS_SYSTEM_VOICE_CHOICE, SMALLEST_WINDOW_SIZES,
+                                              is_valid_setting_value, replace_agent_tool_field)
 from agent_command_tab.start_with_iterm2 import START_WITH_ITERM2_SETTING_TITLE
 from agent_command_tab.user_interface.agent_session_outline_view import COLUMN_DESCRIPTIONS, COLUMN_TITLES, ESCAPE_CHARACTER
 from agent_command_tab.user_interface.control_helpers import add_popup_choices, read_popup_choice, select_popup_choice
@@ -61,6 +62,9 @@ make_section_box_border_color = make_light_and_dark_mode_color_maker(
 SHOW_AS_TITLES = {"popup": "Popup", "sidebar": "Sidebar", "window": "Window"}
 GLOBAL_SHORTCUT_TITLES = {"shift_command_tab": "Shift-Command-Tab", "command_fn_tab": "Command-Fn-Tab", "off": "Off"}
 APPEARANCE_TITLES = {"auto": "Auto", "dark": "Dark", "light": "Light"}
+VOICE_NOTIFICATIONS_TITLES = {"off": "Off", "selected_sessions": "Selected sessions", "all_sessions": "All sessions"}
+VOICE_OF_VOICE_NOTIFICATIONS_TITLES = dict({voice_name: describe_kokoro_voice(voice_name) for voice_name in KOKORO_ENGLISH_VOICE_NAMES},
+                                           **{MACOS_SYSTEM_VOICE_CHOICE: "macOS system voice"})
 # System Settings > Privacy & Security > Accessibility, which the global shortcut's key filter needs.
 ACCESSIBILITY_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 SIDEBAR_MODE_TITLES = {
@@ -231,6 +235,9 @@ class SettingsWindowController(WindowFrameSavingController):
         self.owner = owner
         self.settings = None
         self.window = None
+        # What the note under the General box says about the download of Kokoro's voices
+        # (show_kokoro_download_status), kept for a window built later.
+        self.kokoro_download_status = ""
         return self
 
     @objc.python_method
@@ -299,6 +306,21 @@ class SettingsWindowController(WindowFrameSavingController):
         self.update_accessibility_settings_button()
         self.appearance_popup = self.make_popup(APPEARANCE_TITLES, self.settings["appearance"])
         self.appearance_popup.setToolTip_("Auto follows the Light or Dark setting in System Settings > Appearance")
+        self.voice_notifications_popup = self.make_popup(VOICE_NOTIFICATIONS_TITLES, self.settings["voice_notifications"])
+        self.voice_notifications_popup.setToolTip_(
+            "Has agent sessions say out loud, in the voice chosen under Voice, "
+            "when they ask a question or finish, while their tab isn't the one in front. With Selected sessions, a "
+            "click on a row's speaker column, or Enable voice notifications in its menu, chooses the sessions")
+        self.voice_of_voice_notifications_popup = self.make_popup(VOICE_OF_VOICE_NOTIFICATIONS_TITLES,
+                                                                  self.settings["voice_of_voice_notifications"])
+        self.voice_of_voice_notifications_popup.setToolTip_(
+            "The voice that voice notifications speak in: one of Kokoro's natural voices (downloaded, 354 MB, once voice "
+            "notifications are turned on; until then the macOS voice speaks), or macOS's own voice, the one chosen in "
+            "System Settings > Accessibility > Spoken Content. Choosing one plays a sample, a Kokoro voice's once its "
+            "files are downloaded")
+        # Under the General box while Kokoro's voices are being downloaded, or couldn't be.
+        self.general_note = make_section_note_field()
+        self.general_note.setStringValue_(self.kokoro_download_status)
         self.start_with_iterm2_switch = self.make_switch(self.settings["app_starts_with_iterm2"])
         self.start_with_iterm2_switch.setToolTip_("Starts AgentCommandTab whenever iTerm2 starts, through a script in "
                                                   "iTerm2's AutoLaunch folder, so it has iTerm2's permissions")
@@ -312,12 +334,14 @@ class SettingsWindowController(WindowFrameSavingController):
         # Under the Harnesses box while none of the tools' launch commands can be run (show_whether_no_launch_command_can_be_run).
         self.harness_note = make_section_note_field()
         # A General section first: "Show as", the keyboard shortcut with its accessibility button
-        # under it, then Appearance, then whether iTerm2 starts the app.
+        # under it, then Appearance, voice notifications, and whether iTerm2 starts the app.
         general_section = SettingsSection("General", [
             SettingsRow("Show as", self.show_as_popup), SettingsRow("Keyboard shortcut", self.global_shortcut_popup),
             SettingsRow(None, self.accessibility_settings_button, continues_the_row_above=True),
             SettingsRow("Appearance", self.appearance_popup),
-            SettingsRow(START_WITH_ITERM2_SETTING_TITLE, self.start_with_iterm2_switch)])
+            SettingsRow("Voice notifications", self.voice_notifications_popup),
+            SettingsRow("Voice", self.voice_of_voice_notifications_popup, continues_the_row_above=True),
+            SettingsRow(START_WITH_ITERM2_SETTING_TITLE, self.start_with_iterm2_switch)], self.general_note)
         self.list_window_always_on_top_switch = self.make_switch(self.settings["list_window_is_always_on_top"])
         window_section = SettingsSection("Window", [SettingsRow("Always on top", self.list_window_always_on_top_switch)])
         sidebar_section = SettingsSection("Sidebar", [
@@ -378,11 +402,11 @@ class SettingsWindowController(WindowFrameSavingController):
     @objc.python_method
     def find_what_the_layout_depends_on(self, show_as):
         """The things that change which rows are laid out: the "Show as" choice (which sections show),
-        whether the accessibility button shows, and whether the sidebar's note and the Harnesses
+        whether the accessibility button shows, and whether the General note, the sidebar's note and the Harnesses
         note say something. The sidebar's note counts only while its section shows: laying the
         rows out again for a note that isn't among them would fit the window's height again, undoing
         a height the user gave it, for nothing."""
-        return (show_as, bool(self.accessibility_settings_button.isHidden()),
+        return (show_as, bool(self.accessibility_settings_button.isHidden()), bool(self.general_note.stringValue()),
                 show_as == "sidebar" and bool(self.edge_note.stringValue()), not self.harness_note.stringValue())
 
     @objc.python_method
@@ -610,6 +634,10 @@ class SettingsWindowController(WindowFrameSavingController):
             new_settings["global_shortcut"] = read_popup_choice(sender)
         elif sender is self.appearance_popup:
             new_settings["appearance"] = read_popup_choice(sender)
+        elif sender is self.voice_notifications_popup:
+            new_settings["voice_notifications"] = read_popup_choice(sender)
+        elif sender is self.voice_of_voice_notifications_popup:
+            new_settings["voice_of_voice_notifications"] = read_popup_choice(sender)
         elif sender is self.start_with_iterm2_switch:
             new_settings["app_starts_with_iterm2"] = bool(sender.state())
         elif sender is self.sidebar_mode_popup:
@@ -671,6 +699,16 @@ class SettingsWindowController(WindowFrameSavingController):
         self.show_whether_no_launch_command_can_be_run()
 
     @objc.python_method
+    def show_kokoro_download_status(self, kokoro_download_status):
+        """Says under the General box how the download of Kokoro's voices goes ("" says nothing),
+        in an open window and in one opened later."""
+        self.kokoro_download_status = kokoro_download_status
+        if self.window is None:
+            return
+        self.general_note.setStringValue_(kokoro_download_status)
+        self.lay_out_sections_again_if_needed(self.layout_depended_on[0])  # the note can appear or go
+
+    @objc.python_method
     def show_whether_no_launch_command_can_be_run(self):
         """Says under the Harnesses box, while every tool's launch command shows a problem (so the
         menus that start agent sessions offer no tool), "None of these launch commands can be run:
@@ -709,6 +747,8 @@ class SettingsWindowController(WindowFrameSavingController):
         width_is_being_typed = width_editor is not None and width_editor.string() != str(int(self.settings["sidebar_width"]))
         self.settings = dict(settings)
         select_popup_choice(self.show_as_popup, settings["show_as"])
+        # A row's menu or speaker icon column changes it to "Selected sessions".
+        select_popup_choice(self.voice_notifications_popup, settings["voice_notifications"])
         self.update_accessibility_settings_button()  # after a shortcut change, or once the permission was given
         self.list_window_always_on_top_switch.setState_(1 if settings["list_window_is_always_on_top"] else 0)
         if not width_is_being_typed:

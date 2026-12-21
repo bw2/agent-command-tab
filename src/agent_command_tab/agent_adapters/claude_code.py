@@ -85,6 +85,10 @@ class ClaudeCodeAdapter(AgentToolAdapter):
     queues_slash_commands_typed_during_a_turn = True
     how_other_agent_sessions_send_it_messages = MESSAGES_THROUGH_THE_SEND_MESSAGE_TOOL
     can_resume_conversations = True
+    # Its transcript holds a tool call's record as soon as the agent makes the call, before the
+    # call runs (seen with Claude Code 2.1.352 for AskUserQuestion's calls, whose question waits
+    # for the user as a permission prompt does).
+    permission_prompts_are_for_the_open_tool_call = True
 
     def matches_command_line(self, command_line):
         """Returns whether the command line's program is `claude` (by base name, so full paths match)."""

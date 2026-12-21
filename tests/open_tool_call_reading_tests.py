@@ -6,7 +6,7 @@ import unittest
 from agent_command_tab.open_tool_call_reading import (read_open_tool_call_from_claude_code_transcript,
                                                       read_open_tool_call_from_codex_conversation_file)
 
-NO_OPEN_TOOL_CALL = {"open_tool_name": "", "open_tool_started_at": None}
+NO_OPEN_TOOL_CALL = {"open_tool_name": "", "open_tool_started_at": None, "open_tool_question_text": ""}
 
 
 def write_jsonl_file(folder, records):
@@ -47,7 +47,27 @@ class ReadClaudeCodeOpenToolCallTests(unittest.TestCase):
             claude_user_record("Fix the failing test"),
             claude_assistant_record({"type": "text", "text": "Looking at the test now."}),
             dict(claude_bash_call(), timestamp="2026-10-28T11:12:04.500Z"),
-        ]), {"open_tool_name": "Bash", "open_tool_started_at": 1793185924.5})
+        ]), {"open_tool_name": "Bash", "open_tool_started_at": 1793185924.5, "open_tool_question_text": ""})
+
+    def test_an_open_question_call_gives_its_first_questions_text_on_one_line(self):
+        question_call = claude_assistant_record({"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": [
+            {"question": "Which color should\nthe button be?", "header": "Color", "options": [{"label": "Blue"}, {"label": "Red"}]},
+            {"question": "Should it be rounded?", "header": "Shape", "options": [{"label": "Yes"}, {"label": "No"}]}]}})
+        self.assertEqual(self.read([claude_user_record("Style the button"), question_call])["open_tool_question_text"],
+                         "Which color should the button be?")
+
+    def test_a_question_call_without_questions_in_the_usual_shape_gives_no_text(self):
+        for tool_input in ({}, {"questions": []}, {"questions": ["Which color?"]}, {"questions": [{"header": "Color"}]}, "text"):
+            question_call = claude_assistant_record({"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": tool_input})
+            reading = self.read([claude_user_record("Style the button"), question_call])
+            self.assertEqual((reading["open_tool_name"], reading["open_tool_question_text"]), ("AskUserQuestion", ""), tool_input)
+
+    def test_an_answered_question_call_is_not_open(self):
+        question_call = claude_assistant_record({"type": "tool_use", "id": "q1", "name": "AskUserQuestion",
+                                                 "input": {"questions": [{"question": "Which color?"}]}})
+        self.assertEqual(self.read([claude_user_record("Style the button"), question_call,
+                                    claude_user_record([{"type": "tool_result", "tool_use_id": "q1", "content": "Blue"}])]),
+                         NO_OPEN_TOOL_CALL)
 
     def test_a_tool_call_followed_by_text_is_not_open(self):
         self.assertEqual(self.read([
@@ -128,7 +148,7 @@ class ReadCodexOpenToolCallTests(unittest.TestCase):
             dict(codex_response_item({"type": "custom_tool_call", "name": "exec", "call_id": "c1",
                                       "input": 'text(await tools.exec_command({cmd:"python3 -m unittest",yield_time_ms:1000}))'}),
                  timestamp="2026-10-28T11:10:52.000Z"),
-        ]), {"open_tool_name": "exec", "open_tool_started_at": 1793185852.0})
+        ]), {"open_tool_name": "exec", "open_tool_started_at": 1793185852.0, "open_tool_question_text": ""})
 
     def test_an_open_polling_call_without_a_command_counts_and_answered_calls_dont(self):
         answered_call = [
@@ -140,7 +160,7 @@ class ReadCodexOpenToolCallTests(unittest.TestCase):
         # The open wait after it counts as a tool the agent waits on.
         self.assertEqual(self.read(answered_call + [
             codex_response_item({"type": "function_call", "name": "wait", "call_id": "c2", "arguments": '{"cell_id":"3"}'}),
-        ]), {"open_tool_name": "wait", "open_tool_started_at": None})  # no timestamp in this record
+        ]), {"open_tool_name": "wait", "open_tool_started_at": None, "open_tool_question_text": ""})  # no timestamp in this record
 
     def test_earlier_codex_versions_events_and_a_call_followed_by_a_message(self):
         self.assertEqual(self.read([

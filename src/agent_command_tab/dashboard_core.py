@@ -551,6 +551,9 @@ class DashboardCore:
         # Till the first gather of a terminal whose windows have frames (iTerm2), saved frames can't
         # be matched to windows.
         self.windows_were_gathered = False
+        # The terminals whose open tabs the last gather knows all of (gather_every_terminals_windows):
+        # a setting kept for a tab of another terminal isn't forgotten.
+        self.terminal_names_whose_open_tabs_are_known = ()
         self.monitors = []
         self.window_order = []
         self.session_tracking_by_session_id = {}
@@ -2239,22 +2242,30 @@ class DashboardCore:
     async def gather_every_terminals_windows(self):
         """Gathers the windows of every terminal that runs, in the order of terminal_backends.
         A terminal whose gather fails keeps its windows from before, and another gather follows
-        RETRY_DELAY_SECONDS later; one that doesn't run has none."""
+        RETRY_DELAY_SECONDS later; one that doesn't run has none. The terminals whose open tabs
+        this gather knows all of are kept in terminal_names_whose_open_tabs_are_known: those it
+        read, and those that don't run; a terminal that runs but hasn't connected (yet), or whose
+        gather failed, leaves some of its open tabs out."""
         gathered_windows = []
+        terminal_names_whose_open_tabs_are_known = []
         for terminal_backend in self.terminal_backends:
             terminal_name = terminal_backend.terminal_name
             if not terminal_backend.is_connected():
                 self.gathered_windows_by_terminal_name[terminal_name] = []
+                if not terminal_backend.terminal_runs():
+                    terminal_names_whose_open_tabs_are_known.append(terminal_name)
                 continue
             try:
                 self.gathered_windows_by_terminal_name[terminal_name] = await terminal_backend.gather_windows()
                 if terminal_backend.windows_have_frames:
                     self.windows_were_gathered = True
+                terminal_names_whose_open_tabs_are_known.append(terminal_name)
             except TerminalRequestFailed as error:
                 # For example iTerm2's app list changed under the refresh, or the tmux server ended.
                 print(f"{terminal_name}'s windows couldn't be read, trying again: {error}", file=sys.stderr)
                 asyncio.get_running_loop().call_later(RETRY_DELAY_SECONDS, self.regather_needed.set)
             gathered_windows += self.gathered_windows_by_terminal_name.get(terminal_name, [])
+        self.terminal_names_whose_open_tabs_are_known = tuple(terminal_names_whose_open_tabs_are_known)
         return gathered_windows
 
     def update_session_tracking(self, now):
@@ -2926,13 +2937,21 @@ class DashboardCore:
             in entries_and_end_times_of_exited_agent_sessions_by_session_id.items()
             if entry_and_end_time[0].agent_tool_name not in self.left_out_agent_tool_names}
         snapshot = build_snapshot_of(listed_agent_sessions, listed_exited_agent_sessions_by_session_id)._replace(
-            conversation_search_text_revision=self.conversation_search_text_revision)
+            conversation_search_text_revision=self.conversation_search_text_revision,
+            terminal_names_whose_open_tabs_are_known=self.terminal_names_whose_open_tabs_are_known)
         # Sessions left out of the list (Harnesses) keep their shown state current too, so a
         # suspended agent's state and every state's start are right when they are listed again.
         snapshot_of_every_session = (
             snapshot if (len(listed_agent_sessions), len(listed_exited_agent_sessions_by_session_id))
             == (len(self.agent_sessions), len(entries_and_end_times_of_exited_agent_sessions_by_session_id))
             else build_snapshot_of(self.agent_sessions, entries_and_end_times_of_exited_agent_sessions_by_session_id))
+        if any(agent_session_entry.status == "asking"
+               and getattr(self.displayed_state_by_session_id.get(agent_session_entry.session_id), "state", None) != "asking"
+               for _, _, agent_session_entry in iterate_agent_session_entries(snapshot_of_every_session)):
+            # A row that starts asking, by iTerm2's status or by Claude Code's own report: the
+            # question or tool it asks about, from its conversation file, for its voice
+            # notification, which would otherwise wait for the next periodic read.
+            self.conversation_file_reading_needed.set()
         self.displayed_state_by_session_id = {
             agent_session_entry.session_id: DisplayedState(
                 agent_session_entry.status, agent_session_entry.status_since,

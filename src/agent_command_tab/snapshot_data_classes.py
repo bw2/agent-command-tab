@@ -16,7 +16,7 @@ AGENT_SESSION_ENTRY_DEFAULTS_BY_OPTIONAL_FIELD = {
     "running_tool_name": "", "running_tool_started_at": None, "context_tokens": None, "started_at": None,
     "memory_bytes": None, "cpu_percent": None, "slash_commands": (), "is_paused_with_the_processes_below_it": False,
     "child_processes": (), "can_be_paused_while_it_runs": True, "turns_run_outside_the_tab": False,
-    "last_message_at": None,
+    "last_message_at": None, "question_text": "", "tool_the_permission_prompt_is_for": "", "tab_identity": "",
 }
 AgentSessionEntry = collections.namedtuple(
     "AgentSessionEntry",
@@ -53,7 +53,12 @@ AgentSessionEntry.__doc__ = ("One terminal tab (an iTerm2 tab, or a tmux window)
                              "child_processes the ChildProcessEntry of each process it started, oldest first. "
                              "last_message_at is when the last message of its conversation was written, by its "
                              "conversation file (last_message_time_reading), or None when that isn't known; the "
-                             "Last Msg column counts from it (find_last_message_time_unless_the_agent_is_working).")
+                             "Last Msg column counts from it (find_last_message_time_unless_the_agent_is_working). "
+                             "While the session is \"asking\", question_text is the first question it asks (Claude "
+                             "Code's AskUserQuestion tool), and tool_the_permission_prompt_is_for the tool it asks "
+                             "permission to use (\"Bash\"), each \"\" when unknown or for another kind of asking "
+                             "(snapshot_builder.find_what_an_asking_agent_asks); a voice notification reads them out. "
+                             "tab_identity names the tab for good (build_tab_identity), for a setting kept for it.")
 
 ChildProcessEntry = collections.namedtuple(
     "ChildProcessEntry", ["process_id", "command_text", "started_at", "is_background_shell", "memory_bytes", "cpu_percent"])
@@ -84,14 +89,31 @@ MonitorEntry.__doc__ = "One monitor and the windows assigned to it, in the core'
 
 ComputerSnapshot = collections.namedtuple(
     "ComputerSnapshot", ["computer_id", "computer_name", "taken_at", "monitors", "hooks_status_per_agent_tool",
-                         "conversation_search_text_revision"],
-    defaults=[(), 0],
+                         "conversation_search_text_revision", "open_tab_identities", "terminal_names_whose_open_tabs_are_known"],
+    defaults=[(), 0, (), ()],
 )
 ComputerSnapshot.__doc__ = ("Everything one computer's core knows, at one moment. hooks_status_per_agent_tool holds "
                             "(agent tool name, hooks_installer.check_hooks's status) pairs, one for each tool the "
                             "app has hooks for. conversation_search_text_revision counts the changes of the "
                             "conversation text the list's search looks through, which the snapshot doesn't hold "
-                            "itself: a new count tells a list with a search to ask the core again.")
+                            "itself: a new count tells a list with a search to ask the core again. "
+                            "open_tab_identities are the tab_identity of every tab the terminals listed, those that "
+                            "run no agent too, so a setting kept for a tab is forgotten once the tab closes, and not "
+                            "while its agent is gone for a moment; they are complete only for the terminals in "
+                            "terminal_names_whose_open_tabs_are_known: those the last gather read, and those that "
+                            "don't run (DashboardCore.terminal_names_whose_open_tabs_are_known).")
+
+
+def build_tab_identity(terminal_name, tab_id, server_started_at=None):
+    """Returns a name for a tab that no later tab gets: its terminal's name and its ID, and, in a
+    terminal whose new server gives its IDs out again (tmux), when that server started
+    ("tmux:@3:1797878943"; "iTerm2:12")."""
+    return ":".join([terminal_name, tab_id] + ([str(server_started_at)] if server_started_at is not None else []))
+
+
+def find_terminal_name_of_tab_identity(tab_identity):
+    """Returns the terminal a build_tab_identity name names a tab of."""
+    return tab_identity.split(":", 1)[0]
 
 
 def convert_snapshot_to_json_ready_dict(snapshot):

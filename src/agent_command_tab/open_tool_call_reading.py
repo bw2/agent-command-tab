@@ -1,17 +1,35 @@
 """The tool call an agent session is waiting on, if any, read from the end of its own
 conversation file, the same file the context size comes from (context_window_usage). It names
 the tool a working session waits on: a tool call open for a while shows as "running"
-(snapshot_builder.choose_tool_the_agent_is_waiting_on).
+(snapshot_builder.choose_tool_the_agent_is_waiting_on), and the question an asking Claude Code
+session put to the user, which its voice notification reads out (voice_notifications).
 """
 
 from agent_command_tab.claude_code_transcript_records import (RECORD_KINDS_THAT_START_A_TURN, classify_user_record,
                                                               list_message_blocks)
 from agent_command_tab.context_window_usage import CODEX_TURN_EVENT_TYPES, parse_iso_time, read_last_records
 
+# The Claude Code tool whose call asks the user questions, each with choices to pick from.
+CLAUDE_CODE_QUESTION_TOOL_NAME = "AskUserQuestion"
 
-def build_open_tool_call_fields(open_tool_name, open_tool_started_at):
+
+def build_open_tool_call_fields(open_tool_name, open_tool_started_at, open_tool_question_text=""):
     """Returns the dict the readers below return."""
-    return {"open_tool_name": open_tool_name, "open_tool_started_at": open_tool_started_at}
+    return {"open_tool_name": open_tool_name, "open_tool_started_at": open_tool_started_at,
+            "open_tool_question_text": open_tool_question_text}
+
+
+def read_first_question_of_claude_code_question_tool_call(tool_use_block):
+    """Returns the text of the first question in a call of Claude Code's AskUserQuestion tool
+    (its input's "questions" list, each a dict with a "question"), with its spaces and line breaks
+    run together; "" for a call of another tool, or one without a question in that shape."""
+    if tool_use_block.get("name") != CLAUDE_CODE_QUESTION_TOOL_NAME:
+        return ""
+    tool_input = tool_use_block.get("input")
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    first_question = questions[0] if isinstance(questions, list) and questions else None
+    question_text = first_question.get("question") if isinstance(first_question, dict) else None
+    return " ".join(question_text.split()) if isinstance(question_text, str) else ""
 
 
 def read_record_time(record):
@@ -31,8 +49,10 @@ def read_open_tool_call_from_claude_code_transcript(file_path):
     or skill the user typed, or a notification (a background task's, or another session's message).
 
     Returns:
-        {"open_tool_name": str, "open_tool_started_at": float or None}: the open call's tool and
-        when its record was written (read_record_time), or "" and None when no call is open.
+        {"open_tool_name": str, "open_tool_started_at": float or None, "open_tool_question_text":
+        str}: the open call's tool, when its record was written (read_record_time), and the first
+        question of an open AskUserQuestion call (read_first_question_of_claude_code_question_tool_call);
+        "", None and "" when no call is open.
     """
     answered_tool_use_ids = set()
     for record in read_last_records(file_path):
@@ -49,7 +69,8 @@ def read_open_tool_call_from_claude_code_transcript(file_path):
                 if block.get("type") == "text" and str(block.get("text") or "").strip():
                     return build_open_tool_call_fields("", None)  # it wrote text after its last call
                 if block.get("type") == "tool_use" and block.get("id") not in answered_tool_use_ids:
-                    return build_open_tool_call_fields(block.get("name") or "tool", read_record_time(record))
+                    return build_open_tool_call_fields(block.get("name") or "tool", read_record_time(record),
+                                                       read_first_question_of_claude_code_question_tool_call(block))
     return build_open_tool_call_fields("", None)
 
 

@@ -38,6 +38,24 @@ class MergeSettingsTests(unittest.TestCase):
         self.assertEqual(merge_settings_with_defaults({"appearance": "dark"})["appearance"], "dark")
         self.assertEqual(merge_settings_with_defaults({"appearance": "sepia"})["appearance"], "auto")
 
+    def test_voice_notifications_are_off_for_every_tab_unless_valid_values_are_stored(self):
+        settings = merge_settings_with_defaults({})  # also for files from before the setting
+        self.assertEqual((settings["voice_notifications"], settings["tab_identities_with_voice_notifications"]), ("off", []))
+        settings = merge_settings_with_defaults({"voice_notifications": "selected_sessions",
+                                                 "tab_identities_with_voice_notifications": ["iTerm2:12", "tmux:@3:1797878943"]})
+        self.assertEqual((settings["voice_notifications"], settings["tab_identities_with_voice_notifications"]),
+                         ("selected_sessions", ["iTerm2:12", "tmux:@3:1797878943"]))
+        settings = merge_settings_with_defaults({"voice_notifications": "loud", "tab_identities_with_voice_notifications": ["iTerm2:12", 3]})
+        self.assertEqual((settings["voice_notifications"], settings["tab_identities_with_voice_notifications"]), ("off", []))
+
+    def test_the_voice_is_kokoros_heart_unless_a_known_voice_is_stored(self):
+        self.assertEqual(merge_settings_with_defaults({})["voice_of_voice_notifications"], "af_heart")
+        for voice_name in ("bm_george", "macos_system_voice"):
+            self.assertEqual(merge_settings_with_defaults({"voice_of_voice_notifications": voice_name})["voice_of_voice_notifications"],
+                             voice_name)
+        self.assertEqual(merge_settings_with_defaults({"voice_of_voice_notifications": "zf_xiaobei"})["voice_of_voice_notifications"],
+                         "af_heart")
+
     def test_actions_that_run_without_asking_fall_back_to_none_when_any_action_is_unknown(self):
         self.assertEqual(merge_settings_with_defaults({})["actions_that_run_without_asking"], [])
         self.assertEqual(merge_settings_with_defaults({"actions_that_run_without_asking": ["kill", "clear"]})

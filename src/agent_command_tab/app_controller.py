@@ -42,7 +42,7 @@ from agent_command_tab.saved_agent_sessions_store import (SAVED_AGENT_SESSIONS_F
                                                           delete_saved_items, find_saved_window_key, load_saved_windows,
                                                           merge_saved_windows, rename_saved_session, rename_saved_window,
                                                           save_saved_windows)
-from agent_command_tab.settings_store import (SMALLEST_WINDOW_SIZES, build_core_settings,
+from agent_command_tab.settings_store import (KOKORO_FOLDER, MACOS_SYSTEM_VOICE_CHOICE, SMALLEST_WINDOW_SIZES, build_core_settings,
                                               build_launch_command_by_agent_tool_name, find_installed_agent_tool_names,
                                               find_launch_command, find_launch_command_problem,
                                               list_included_agent_tool_names, list_left_out_agent_tool_names, load_settings,
@@ -66,6 +66,13 @@ from agent_command_tab.user_interface.screen_layout import (compute_list_window_
 from agent_command_tab.user_interface.settings_window import SettingsWindowController
 from agent_command_tab.user_interface.sidebar_panel import SidebarController
 from agent_command_tab.user_interface.talk_to_each_other_alert import build_talk_to_each_other_alert
+from agent_command_tab.kokoro_speech import (download_kokoro_files, kokoro_files_are_downloaded, kokoro_is_installed,
+                                             name_kokoro_voice)
+from agent_command_tab.voice_notifications import (SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED, VoiceAnnouncementSpeaker,
+                                                   a_kokoro_voice_is_wanted, add_announcements_of_state_changes,
+                                                   build_agent_session_entries_by_tab_identity, build_commands_that_speak,
+                                                   bring_tab_identities_with_voice_notifications_up_to_date,
+                                                   change_voice_notifications_of_tabs, take_announcements_that_are_due)
 
 SECONDS_TO_SHOW_CONNECTION_PROBLEM_BEFORE_EXITING = 10
 # How many of those sessions the alert that offers to restore them names, before "and N more".
@@ -243,6 +250,13 @@ class AppController(NSObject):
         self.latest_snapshot_lock = threading.Lock()
         self.latest_snapshot = None
         self.snapshot_delivery_is_scheduled = False
+        # Voice notifications (voice_notifications): the agent sessions of the last snapshot
+        # delivered, whose states the next one's are compared with, and the state changes waiting
+        # to be announced once they have held a moment.
+        self.agent_session_entries_by_tab_identity_in_the_last_snapshot = {}
+        self.pending_voice_announcements = []
+        self.voice_announcement_speaker = VoiceAnnouncementSpeaker(self.build_commands_that_speak_in_the_voice)
+        self.kokoro_download_thread = None  # while Kokoro's files are being downloaded (download_kokoro_files_if_needed)
         # The saved sessions (saved_agent_sessions_store): the main thread
         # alone reads and writes their file, so a rename or delete never waits on the core.
         # Loaded before the lists are built: each one's bottom bar asks whether any are saved.
@@ -302,6 +316,7 @@ class AppController(NSObject):
                 self.last_other_active_application.processIdentifier())
         self.apply_settings_to_the_core_and_every_list(self.settings)
         self.find_installed_agent_tools(self.settings["agent_tools"])
+        self.download_kokoro_files_if_needed(self.settings)
         self.apply_appearance(self.settings["appearance"])
         self.apply_start_with_iterm2_setting(self.settings["app_starts_with_iterm2"])
         self.global_shortcut_key_filter.use_global_shortcut(self.settings["global_shortcut"])
@@ -335,6 +350,130 @@ class AppController(NSObject):
         self.status_item_controller.show_snapshot(snapshot)
         if self.popover.isShown() and not self.dropdown_list_controller.rename_in_progress:
             self.dropdown_panel_controller.fit_size_to_rows()
+        self.follow_the_snapshot_with_voice_notifications(snapshot)
+
+    @objc.python_method
+    def follow_the_snapshot_with_voice_notifications(self, snapshot):
+        """Brings the tabs with voice notifications up to date with the snapshot (a new tab while
+        every session has them, a closed tab), and has its sessions' state changes announced once
+        they have held for SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED."""
+        settings_up_to_date = bring_tab_identities_with_voice_notifications_up_to_date(self.settings, snapshot)
+        if settings_up_to_date is not self.settings:
+            self.settings_changed(settings_up_to_date)
+        if self.settings["voice_notifications"] != "off":
+            pending_voice_announcements_before = self.pending_voice_announcements
+            self.pending_voice_announcements = add_announcements_of_state_changes(
+                self.pending_voice_announcements, self.agent_session_entries_by_tab_identity_in_the_last_snapshot, snapshot,
+                time.time())
+            # Also when a new announcement took the place of a pending one, which the check
+            # scheduled for that one would find not due yet.
+            if self.pending_voice_announcements != pending_voice_announcements_before:
+                # A little after it is due, so the time has surely come then.
+                AppHelper.callLater(SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED + 0.1, self.speak_voice_announcements_that_are_due)
+        self.agent_session_entries_by_tab_identity_in_the_last_snapshot = build_agent_session_entries_by_tab_identity(snapshot)
+
+    @objc.python_method
+    def speak_voice_announcements_that_are_due(self):
+        """Speaks the pending voice announcements whose wait is over and whose state still holds in
+        the latest snapshot (voice_notifications.take_announcements_that_are_due)."""
+        with self.latest_snapshot_lock:
+            snapshot = self.latest_snapshot
+        texts_to_speak, self.pending_voice_announcements = take_announcements_that_are_due(
+            self.pending_voice_announcements, snapshot, self.settings, time.time())
+        for text in texts_to_speak:
+            self.voice_announcement_speaker.speak(text, self.settings["voice_of_voice_notifications"])
+
+    @objc.python_method
+    def build_commands_that_speak_in_the_voice(self, texts, voice_of_voice_notifications):
+        """Returns the commands that speak the texts in the voice (build_commands_that_speak), `say`
+        while Kokoro isn't installed or its files aren't downloaded; called on the speaking thread."""
+        return build_commands_that_speak(texts, voice_of_voice_notifications, KOKORO_FOLDER,
+                                         kokoro_is_installed() and kokoro_files_are_downloaded(KOKORO_FOLDER))
+
+    @objc.python_method
+    def download_kokoro_files_if_needed(self, settings):
+        """Starts downloading Kokoro's files in the background once voice notifications are on with a
+        Kokoro voice, unless they are downloaded or being downloaded; the settings window's General
+        note follows the download. A download that failed is tried again at the next settings
+        change or start of the app. In turn: while no Kokoro voice is wanted, the note says nothing
+        (a download under way goes on); without kokoro-onnx (Python 3.14 and later), it says so;
+        once the files are there, it says nothing."""
+        if not a_kokoro_voice_is_wanted(settings):
+            self.settings_window_controller.show_kokoro_download_status("")
+            return
+        if not kokoro_is_installed():
+            self.settings_window_controller.show_kokoro_download_status(
+                f"Kokoro's voices need Python 3.13 or earlier, and this copy of the app runs on Python "
+                f"{sys.version_info.major}.{sys.version_info.minor}, so the macOS voice speaks.")
+            return
+        if kokoro_files_are_downloaded(KOKORO_FOLDER):
+            self.settings_window_controller.show_kokoro_download_status("")
+            return
+        if self.kokoro_download_thread is not None:
+            return
+        last_percent_shown = [None]
+
+        def show_progress(bytes_downloaded, bytes_to_download):
+            percent = 100 * bytes_downloaded // max(bytes_to_download, 1)
+            if percent != last_percent_shown[0]:
+                last_percent_shown[0] = percent
+                AppHelper.callAfter(self.show_kokoro_download_progress,
+                                    f"Downloading Kokoro's voices: {percent}% of {bytes_to_download / 1e6:.0f} MB. "
+                                    "The macOS voice speaks until they are downloaded.")
+
+        def download():
+            try:
+                download_kokoro_files(KOKORO_FOLDER, show_progress)
+                failure = None
+            except Exception as error:  # any failure ends the download, which a later change then starts again
+                failure = error
+            AppHelper.callAfter(self.kokoro_download_ended, failure)
+        self.kokoro_download_thread = threading.Thread(target=download, name="Kokoro download", daemon=True)
+        self.kokoro_download_thread.start()
+
+    @objc.python_method
+    def show_kokoro_download_progress(self, kokoro_download_status):
+        """Shows how far the download of Kokoro's files got in the settings window, while a Kokoro
+        voice is still wanted."""
+        if a_kokoro_voice_is_wanted(self.settings):
+            self.settings_window_controller.show_kokoro_download_status(kokoro_download_status)
+
+    @objc.python_method
+    def kokoro_download_ended(self, failure):
+        """Says in the settings window and the output how the download of Kokoro's files ended; in
+        the settings window only while a Kokoro voice is still wanted."""
+        self.kokoro_download_thread = None
+        if failure is None:
+            print(f"agent-command-tab: downloaded Kokoro's voices to {KOKORO_FOLDER}", flush=True)
+            self.settings_window_controller.show_kokoro_download_status("")
+            return
+        print(f"agent-command-tab: couldn't download Kokoro's voices ({failure})", flush=True)
+        # Short enough for the note's two lines, whatever the error says; the output above holds it.
+        self.settings_window_controller.show_kokoro_download_status(
+            "Kokoro's voices couldn't be downloaded (the app's output says why), so the macOS voice speaks. "
+            "Changing a setting tries again." if a_kokoro_voice_is_wanted(self.settings) else "")
+
+    @objc.python_method
+    def play_a_sample_of_the_chosen_voice(self, settings):
+        """Speaks a sentence in the voice the settings now choose, unless it is a Kokoro voice that
+        can't speak yet (not installed, or its files not downloaded: the macOS voice would speak it instead)."""
+        voice_name = settings["voice_of_voice_notifications"]
+        if voice_name == MACOS_SYSTEM_VOICE_CHOICE:
+            self.voice_announcement_speaker.speak("This is the macOS system voice", voice_name)
+        elif kokoro_is_installed() and kokoro_files_are_downloaded(KOKORO_FOLDER):
+            self.voice_announcement_speaker.speak(f"This is the {name_kokoro_voice(voice_name)} voice", voice_name)
+
+    @objc.python_method
+    def change_voice_notifications_of_tabs(self, tab_identities, turn_on):
+        """Turns voice notifications on or off for the agent sessions in these tabs (their
+        AgentSessionEntry.tab_identity), from a row's menu or its speaker icon; the
+        voice_notifications setting becomes "selected_sessions"
+        (voice_notifications.change_voice_notifications_of_tabs)."""
+        with self.latest_snapshot_lock:
+            snapshot = self.latest_snapshot
+        new_settings = change_voice_notifications_of_tabs(self.settings, tab_identities, turn_on, snapshot)
+        if new_settings is not self.settings:
+            self.settings_changed(new_settings)
 
     @objc.python_method
     def receive_connection_lost_on_background_thread(self, message):
@@ -1305,7 +1444,13 @@ class AppController(NSObject):
         """Saves new settings and applies them to the global shortcut, the appearance, the sidebar,
         the list window (shown when "Show as" turns to Window, hidden when it turns away) and an
         open settings window. They are applied also when the file can't be written, which the
-        output then says."""
+        output then says. A change to "All sessions" voice notifications gives every listed tab
+        them at once (bring_tab_identities_with_voice_notifications_up_to_date), rather than with the next
+        snapshot, which may come only once something changes."""
+        if new_settings["voice_notifications"] == "all_sessions" != self.settings["voice_notifications"]:
+            with self.latest_snapshot_lock:
+                snapshot = self.latest_snapshot
+            new_settings = bring_tab_identities_with_voice_notifications_up_to_date(new_settings, snapshot)
         show_as_before = self.settings["show_as"]
         list_window_was_always_on_top = self.settings["list_window_is_always_on_top"]
         sidebar_may_have_moved = any(new_settings[name] != self.settings[name] for name in SETTINGS_THAT_PLACE_THE_SIDEBAR)
@@ -1317,7 +1462,11 @@ class AppController(NSObject):
             self.apply_start_with_iterm2_setting(new_settings["app_starts_with_iterm2"])
         launch_commands_changed = (build_launch_command_by_agent_tool_name(new_settings["agent_tools"])
                                    != build_launch_command_by_agent_tool_name(self.settings["agent_tools"]))
+        voice_changed = new_settings["voice_of_voice_notifications"] != self.settings["voice_of_voice_notifications"]
         self.settings = new_settings
+        self.download_kokoro_files_if_needed(new_settings)
+        if voice_changed:
+            self.play_a_sample_of_the_chosen_voice(new_settings)
         if launch_commands_changed:
             self.find_installed_agent_tools(new_settings["agent_tools"])
         try:
@@ -1420,12 +1569,15 @@ class AppController(NSObject):
     @objc.python_method
     def apply_list_settings(self, settings):
         """Gives the dropdown's, the sidebar's and the list window's lists the same sort order, idle tabs shown or hidden,
-        shown columns, and whether their search counts case, which the Saved sessions window's search follows too."""
+        shown columns, voice notifications, and whether their search counts case, which the Saved sessions window's
+        search follows too."""
         for list_panel_controller in self.list_all_list_panel_controllers():
             list_panel_controller.show_list_sort_order(settings["list_sort_order"], settings["list_sort_order_is_reversed"])
             list_panel_controller.show_idle_tabs_are_hidden(settings["idle_tabs_are_hidden"])
             list_panel_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
             list_panel_controller.list_controller.set_shown_columns(settings["shown_columns"])
+            list_panel_controller.list_controller.set_voice_notification_settings(
+                settings["voice_notifications"], settings["tab_identities_with_voice_notifications"])
         self.saved_sessions_window_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
         self.agent_sessions_from_before_window_controller.show_search_is_case_sensitive(settings["search_is_case_sensitive"])
 

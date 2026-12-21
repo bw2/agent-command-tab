@@ -27,8 +27,8 @@ from AppKit import (NSAnimationContext, NSApp, NSAttributedString, NSBackgroundS
                     NSEnterCharacter, NSEventModifierFlagCommand, NSEventModifierFlagControl, NSEventModifierFlagOption,
                     NSFont, NSFontAttributeName,
                     NSFontWeightBold, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
-                    NSGraphicsContext,
-                    NSImageOnly, NSImageScaleNone,
+                    NSGraphicsContext, NSImage,
+                    NSImageOnly, NSImageScaleNone, NSImageSymbolConfiguration,
                     NSImageView, NSInsetRect, NSLeftArrowFunctionKey, NSLineBreakByTruncatingTail, NSLineBreakByWordWrapping,
                     NSMakeRect, NSMenu, NSMenuItem, NSMouseInRect, NSMutableAttributedString, NSMutableParagraphStyle, NSOutlineView,
                     NSParagraphStyleAttributeName, NSPasteboardItem, NSRightArrowFunctionKey,
@@ -69,6 +69,7 @@ from agent_command_tab.user_interface.row_text_rendering import (DOT_GLYPH_AND_C
                                                                  build_window_row_text_parts, format_elapsed_time)
 from agent_command_tab.user_interface.search_box_search import SearchBoxSearch
 from agent_command_tab.user_interface.talk_to_each_other_alert import list_tab_titles_for_alert
+from agent_command_tab.voice_notifications import menu_item_turns_voice_notifications_on, session_has_voice_notifications
 
 ROW_HEIGHT = 20
 FONT_SIZE = 12
@@ -111,11 +112,14 @@ SMALLEST_TAB_NAME_WIDTH = 80  # a narrower sidebar or window drops columns (COLU
 SPARE_CHARACTERS_IN_A_COLUMN = 1
 CHARACTERS_A_COLUMN_MAY_LOSE = 2
 # A tab row's columns at its right edge, left to right: settings_store.LIST_COLUMNS, which the
-# settings can show or hide, and the agent tool's icon, which shows by itself when two or more
-# agent tools run. Each comes with the RowTextParts field it shows (the icon column shows the
-# tool's icon instead). The state is left-aligned in its column; the others are right-aligned.
-# The icon and the state come first, right after the name, and CPU before memory.
+# settings can show or hide, the agent tool's icon, which shows by itself when two or more
+# agent tools run, and the speaker icon of a session with voice notifications on, whose column
+# shows while the settings give them to selected sessions (a click on it turns them on or off).
+# Each comes with the RowTextParts field it shows (None for the two icon columns). The state is
+# left-aligned in its column; the others are right-aligned. The icons and the state come first,
+# right after the name, and CPU before memory.
 TAB_ROW_COLUMNS = [
+    ("voice_notifications_icon", None),
     ("agent_tool_icon", None),
     ("state", "state_text"),
     ("context_tokens", "context_text"),
@@ -127,12 +131,27 @@ TAB_ROW_COLUMNS = [
 ]
 LEFT_ALIGNED_COLUMN_NAMES = {"state"}
 # The names shown over the columns, in a row between the top bar and the list, with "Name" at the
-# left. The icon column has none.
+# left. The icon columns have none.
 COLUMN_TITLES = {
     "context_tokens": "Tokens", "created_time": "Created", "existence_duration": "Age",
     "time_since_last_message": "Last Msg",
-    "memory_usage": "Memory", "cpu_usage": "CPU", "agent_tool_icon": "", "state": "Status",
+    "memory_usage": "Memory", "cpu_usage": "CPU", "voice_notifications_icon": "", "agent_tool_icon": "", "state": "Status",
 }
+# The speaker icon of a tab row whose session has voice notifications on; a row with them off shows none.
+VOICE_NOTIFICATIONS_ICON_SYMBOL_NAME = "speaker.wave.2.fill"
+VOICE_NOTIFICATIONS_ICON_FALLBACK_TEXT = "🔊"  # before macOS 11, which has no SF Symbols
+VOICE_NOTIFICATIONS_ICON_POINT_SIZE = 10
+# The hover text of a tab row's speaker icon column, by whether its session has voice notifications on.
+VOICE_NOTIFICATIONS_ICON_TOOL_TIPS = {
+    True: "Voice notifications are on: this session says out loud when it asks a question or finishes, "
+          "while its tab isn't the one in front. Click to turn them off",
+    False: "Voice notifications are off for this session. Click to turn them on"}
+# What Enable voice notifications and Disable voice notifications do, in their menu items' hover text.
+VOICE_NOTIFICATIONS_MENU_ITEM_TOOL_TIPS = {
+    True: "Has the session say out loud when it asks a question or finishes, while its tab isn't the one in front "
+          "(Settings > Voice notifications then gives them to selected sessions)",
+    False: "Stops the session from saying out loud when it asks a question or finishes "
+           "(Settings > Voice notifications then gives them to selected sessions)"}
 NAME_COLUMN_TITLE = "Name"
 NAME_COLUMN_DESCRIPTION = "the name of the window or tab"  # in its title's hover text, as COLUMN_DESCRIPTIONS are
 # What a column title's hover text says the next click on it does, in the list
@@ -173,7 +192,7 @@ COLUMN_TITLES_ROW_PADDING = 2  # above and below the titles
 # A narrow sidebar or window drops columns in this order to keep room for names (the dot's color
 # still shows the state).
 COLUMN_NAMES_IN_DROP_ORDER = ["created_time", "existence_duration", "time_since_last_message", "memory_usage", "cpu_usage",
-                              "context_tokens", "agent_tool_icon", "state"]
+                              "context_tokens", "agent_tool_icon", "voice_notifications_icon", "state"]
 SLASH_COMMANDS_IN_THE_TAB_MENU = list_slash_commands_of_the_built_in_agent_tools()
 # What each of those commands does, for its menu item's tooltip.
 WHAT_EACH_SLASH_COMMAND_DOES = {"/compact": "summarizes its conversation so far to free up room in its context window",
@@ -261,6 +280,11 @@ class OutlineViewWithoutDisclosureTriangles(NSOutlineView):
             objc.super(OutlineViewWithoutDisclosureTriangles, self).keyDown_(event)
 
     def mouseDown_(self, event):
+        if (not event.modifierFlags() & NSEventModifierFlagControl
+                and self.delegate().change_voice_notifications_of_the_row_under_a_click(event)):
+            # A click on a row's speaker icon column, which neither selects the row nor shows its tab,
+            # also as the second click of a quick pair (that would otherwise be a double-click).
+            return
         is_plain_press = event.clickCount() == 1 and not event.modifierFlags() & NSEventModifierFlagControl
         if is_plain_press:
             self.delegate().row_pressed(self.rowAtPoint_(self.convertPoint_fromView_(event.locationInWindow(), None)))
@@ -569,6 +593,25 @@ class RowButton(PointingHandButton):
             list_controller.row_released()
 
 
+def make_row_icon_image_view():
+    """Returns the view of an icon column of a row (TAB_ROW_COLUMNS), which shows its icon at its own size."""
+    icon_image_view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 10, ROW_HEIGHT))
+    icon_image_view.setImageScaling_(NSImageScaleNone)
+    return icon_image_view
+
+
+def build_voice_notifications_icon(fallback_font):
+    """Returns the speaker icon of a tab row whose session has voice notifications on
+    (VOICE_NOTIFICATIONS_ICON_SYMBOL_NAME), or, where that symbol doesn't exist, its fallback text
+    drawn in fallback_font."""
+    image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(VOICE_NOTIFICATIONS_ICON_SYMBOL_NAME,
+                                                                        "Voice notifications on")
+    if image is None:
+        return build_text_image(VOICE_NOTIFICATIONS_ICON_FALLBACK_TEXT, fallback_font)
+    return image.imageWithSymbolConfiguration_(NSImageSymbolConfiguration.configurationWithPointSize_weight_(
+        VOICE_NOTIFICATIONS_ICON_POINT_SIZE, NSFontWeightRegular))
+
+
 def make_row_icon_button():
     """Returns a small borderless gray button for a row, without a tooltip (a row's arrow says what
     it does; the "+" row's button gets NEW_WINDOW_BUTTON_TOOL_TIP); show_symbol_on_button gives it
@@ -788,9 +831,7 @@ class AgentListRowView(NSTableCellView):
         self.dot_text_field = make_label_text_field()
         self.name_text_field = make_label_text_field()
         self.details_text_field = make_label_text_field()
-        icon_image_view = NSImageView.alloc().initWithFrame_(NSMakeRect(0, 0, 10, ROW_HEIGHT))
-        icon_image_view.setImageScaling_(NSImageScaleNone)
-        self.column_views = {column_name: make_label_text_field() if parts_field_name else icon_image_view
+        self.column_views = {column_name: make_label_text_field() if parts_field_name else make_row_icon_image_view()
                              for column_name, parts_field_name in TAB_ROW_COLUMNS}
         self.column_widths = {column_name: 0 for column_name, _ in TAB_ROW_COLUMNS}  # set by the list controller
         self.new_window_button = make_row_icon_button()  # the "+" row's only content
@@ -914,6 +955,8 @@ class AgentSessionListController(NSObject):
         find_agent_sessions_whose_conversations_contain(text, is_case_sensitive, on_answer): asks
             the core which agent sessions' conversations hold the text; on_answer(session IDs, or
             None when the core couldn't answer) then runs on the main thread.
+        change_voice_notifications_of_tabs(tab_identities, turn_on): turns voice notifications on or off
+            for the agent sessions in these tabs (a row's menu, or a click on its speaker icon column).
     """
 
     def initWithOwner_(self, owner):
@@ -1040,6 +1083,10 @@ class AgentSessionListController(NSObject):
         # its window then has the keyboard without the dashboard being the active app.
         self.on_rename_took_the_keyboard = lambda: None
         self.shown_columns = list(DEFAULT_SETTINGS["shown_columns"])  # set from the settings (settings_store.LIST_COLUMNS)
+        # The settings' voice_notifications and tab_identities_with_voice_notifications (set_voice_notification_settings).
+        self.voice_notification_settings = {name: DEFAULT_SETTINGS[name]
+                                            for name in ("voice_notifications", "tab_identities_with_voice_notifications")}
+        self.voice_notifications_icon = build_voice_notifications_icon(self.regular_font)
         self.outline_view = self.build_outline_view()
         self.column_titles_row_view = self.build_column_titles_row_view()
         self.fill_column_titles()
@@ -1344,6 +1391,46 @@ class AgentSessionListController(NSObject):
         self.measure_right_columns()
         self.redraw_visible_rows()  # each row's look includes the column widths
         self.on_rows_size_changed()  # the dropdown fits its width again
+
+    @objc.python_method
+    def set_voice_notification_settings(self, voice_notifications, tab_identities_with_voice_notifications):
+        """Shows the settings' voice notifications from now on: the speaker icon column while they
+        are for selected sessions, with the icon on the rows of the tabs that have them."""
+        voice_notification_settings = {"voice_notifications": voice_notifications,
+                                       "tab_identities_with_voice_notifications": list(tab_identities_with_voice_notifications)}
+        if voice_notification_settings == self.voice_notification_settings:
+            return
+        self.voice_notification_settings = voice_notification_settings
+        self.measure_right_columns()
+        self.redraw_visible_rows()
+        self.on_rows_size_changed()
+
+    @objc.python_method
+    def tab_row_shows_the_voice_notifications_icon(self, item):
+        """Whether the row is a tab row whose session has voice notifications on, while the
+        speaker icon column shows (voice notifications for selected sessions)."""
+        return (item.kind == "tab" and self.voice_notification_settings["voice_notifications"] == "selected_sessions"
+                and session_has_voice_notifications(self.voice_notification_settings, item.entry.tab_identity))
+
+    @objc.python_method
+    def change_voice_notifications_of_the_row_under_a_click(self, event):
+        """Turns voice notifications on or off for the session of the tab row whose speaker icon
+        column a click went down on, and returns whether it did."""
+        point = self.outline_view.convertPoint_fromView_(event.locationInWindow(), None)
+        row = self.outline_view.rowAtPoint_(point)
+        item = self.outline_view.itemAtRow_(row) if row >= 0 else None
+        row_view = self.row_views_by_item_key.get(item.key) if item is not None and item.kind == "tab" else None
+        if row_view is None:
+            return False
+        column_view = row_view.column_views["voice_notifications_icon"]
+        if column_view.isHidden() or not NSMouseInRect(column_view.convertPoint_fromView_(event.locationInWindow(), None),
+                                                       column_view.bounds(), column_view.isFlipped()):
+            return False
+        # No row was clicked to show it: a click on a row right after this one is no double-click of an earlier row.
+        self.item_under_first_click = None
+        self.owner.change_voice_notifications_of_tabs([item.entry.tab_identity],
+                                                      not self.tab_row_shows_the_voice_notifications_icon(item))
+        return True
 
     @objc.python_method
     def find_or_make_item(self, kind, item_id, entry, live_keys):
@@ -2028,7 +2115,7 @@ class AgentSessionListController(NSObject):
         look = (parts._replace(**{parts_field_name: "" for column_name, parts_field_name in TAB_ROW_COLUMNS
                                   if parts_field_name and not self.column_widths[column_name]}),
                 item.kind, is_in_front, shows_disclosure_button, self.row_is_open(item),
-                tuple(self.column_widths.values()), bool(item.child_items))
+                tuple(self.column_widths.values()), bool(item.child_items), self.tab_row_shows_the_voice_notifications_icon(item))
         if look == row_view.look:
             return
         row_view.look = look
@@ -2042,7 +2129,7 @@ class AgentSessionListController(NSObject):
         row_view.dot_text_field.setAttributedStringValue_(NSAttributedString.alloc().initWithString_attributes_(
             build_dot_text(parts.dot_glyph), {NSFontAttributeName: self.regular_font,
                                               NSForegroundColorAttributeName: build_color_from_name(parts.dot_color_name)}))
-        # Only the dot, the lights and the tool icon say what they mean; the row as a whole has no hover text.
+        # Only the dot, the lights and the icons say what they mean; the row as a whole has no hover text.
         row_view.dot_text_field.setToolTip_(parts.dot_tool_tip or None)
         row_view.details_text_field.setToolTip_(parts.details_tool_tip or None)
         # The tab in front's name is bold, in the same color as the others (its row also shows the
@@ -2066,7 +2153,11 @@ class AgentSessionListController(NSObject):
             column_text_attributes, **{NSParagraphStyleAttributeName: self.right_aligned_paragraph_style})
         for column_name, parts_field_name in TAB_ROW_COLUMNS:
             column_view = row_view.column_views[column_name]
-            if parts_field_name is None:
+            if column_name == "voice_notifications_icon":
+                shows_the_icon = self.tab_row_shows_the_voice_notifications_icon(item)
+                column_view.setImage_(self.voice_notifications_icon if shows_the_icon else None)
+                column_view.setToolTip_(VOICE_NOTIFICATIONS_ICON_TOOL_TIPS[shows_the_icon] if item.kind == "tab" else None)
+            elif parts_field_name is None:
                 column_view.setImage_(self.find_agent_tool_icon(parts.agent_tool_name) if parts.agent_tool_name else None)
                 column_view.setToolTip_(describe_agent_tool_icon(parts.agent_tool_name) if parts.agent_tool_name else None)
             else:
@@ -2139,8 +2230,9 @@ class AgentSessionListController(NSObject):
         width doesn't follow the numbers and states; the sidebar and the list window, whose width
         the user sets, leave that room to the names, but keep a little spare room in each column
         and shrink one only when its texts get clearly narrower (choose_room_for_a_columns_texts),
-        so the columns don't move as numbers change by a digit. The icon column's width fits the widest tool
-        icon, or is 0 when all agent sessions use the same tool. A narrow sidebar or window then
+        so the columns don't move as numbers change by a digit. The tool icon column's width fits the widest tool
+        icon, or is 0 when all agent sessions use the same tool; the speaker icon column's fits the
+        speaker while voice notifications are for selected sessions, else it is 0. A narrow sidebar or window then
         drops columns in COLUMN_NAMES_IN_DROP_ORDER to keep room for names."""
         self.list_width_at_the_last_measure = self.outline_view.bounds().size.width
         # The rows Hide Idle doesn't hide; during a search, every tab's, since any may match, so the
@@ -2154,6 +2246,12 @@ class AgentSessionListController(NSObject):
             build_child_process_row_text_parts(child_process, [], now)
             for entry in agent_session_entries for child_process in entry.child_processes]
         for column_name, parts_field_name in TAB_ROW_COLUMNS:
+            if column_name == "voice_notifications_icon":
+                # Also while no session has them on, so a click in it can turn them on.
+                self.column_widths[column_name] = (
+                    self.voice_notifications_icon.size().width
+                    if agent_session_entries and self.voice_notification_settings["voice_notifications"] == "selected_sessions" else 0)
+                continue
             if parts_field_name is None:
                 agent_tool_names = {entry.agent_tool_name for entry in agent_session_entries}
                 self.column_widths[column_name] = (max(self.find_agent_tool_icon(name).size().width for name in agent_tool_names)
@@ -2662,6 +2760,7 @@ class AgentSessionListController(NSObject):
                 copy_contact_info_item.setEnabled_(False)
                 copy_contact_info_item.setToolTip_(
                     explain_why_sessions_of_agent_tool_cant_take_messages(item.entry.agent_tool_name or "This agent"))
+            self.add_voice_notifications_menu_item(menu, [item.entry])
             menu.addItem_(NSMenuItem.separatorItem())
             self.add_pause_and_resume_menu_items(menu, [item.entry])
             self.add_save_and_restore_menu_items(menu, [item.entry])
@@ -2769,8 +2868,8 @@ class AgentSessionListController(NSObject):
     @objc.python_method
     def add_menu_items_for_the_selected_rows(self, menu, agent_session_entries, a_window_row_is_selected):
         """The menu of two or more selected rows, acting on their agent sessions: Pause and Resume; Save and
-        Restore sessions…; /compact, /clear and Kill;
-        Talk to each other…, last.
+        Restore sessions…; /compact, /clear and Kill; Talk to each other…; and last, Enable or
+        Disable voice notifications, unless every selected row's agent has exited.
 
         Kill says how many sessions only when a window row is selected, since that row stands for
         all of its window's tabs, hidden idle ones too; for tab rows alone the selection shows it."""
@@ -2818,6 +2917,25 @@ class AgentSessionListController(NSObject):
             talk_item.setEnabled_(False)
             talk_item.setToolTip_(f"Select two or more {agent_tool_names_that_can_talk} "
                                   f"sessions to send a 'Talk to each other...' message.")
+        if agent_session_entries:
+            menu.addItem_(NSMenuItem.separatorItem())
+            self.add_voice_notifications_menu_item(menu, agent_session_entries)
+
+    @objc.python_method
+    def add_voice_notifications_menu_item(self, menu, agent_session_entries):
+        """Adds "Enable voice notifications" when one of the agent sessions has them off, else
+        "Disable voice notifications" (voice_notifications.menu_item_turns_voice_notifications_on),
+        for these sessions' tabs, whatever the settings' Voice notifications choice
+        (voice_notifications.change_voice_notifications_of_tabs)."""
+        tab_identities = [entry.tab_identity for entry in agent_session_entries]
+        turns_them_on = menu_item_turns_voice_notifications_on(self.voice_notification_settings, tab_identities)
+        self.add_menu_item(menu, "Enable voice notifications" if turns_them_on else "Disable voice notifications",
+                           "menuChangeVoiceNotifications:", VOICE_NOTIFICATIONS_MENU_ITEM_TOOL_TIPS[turns_them_on]
+                           ).setRepresentedObject_([tab_identities, turns_them_on])
+
+    def menuChangeVoiceNotifications_(self, sender):
+        tab_identities, turns_them_on = sender.representedObject()
+        self.owner.change_voice_notifications_of_tabs(list(tab_identities), bool(turns_them_on))
 
     @objc.python_method
     def list_agent_sessions_that_can_talk_to_each_other(self, agent_session_entries):

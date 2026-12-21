@@ -170,6 +170,29 @@ class BuildComputerSnapshotTests(unittest.TestCase):
         self.assertEqual(build_entry(dict(tracking, finished_turn_cleared_at=950.0)).status, "idle")  # cleared with /clear
         self.assertEqual(build_entry({"status_change_time": 950.0, "last_time_tab_was_seen": None}).status, "idle")  # no turn ended
 
+    def test_a_turn_claude_codes_own_report_showed_ending_waits_to_be_seen(self):
+        # iTerm2 reports no status: the row's last state tells that the turn ended while the tab wasn't seen.
+        def build_entry(previous_state, seen_session_id=None, tracking=None):
+            return build_computer_snapshot(
+                [make_window("w", [make_tab("1", "claude", status=None, job_pid=42)])],
+                resolve([make_window("w", [make_tab("1", "claude", status=None, job_pid=42)])]), [MONITOR], [],
+                {"session-1": tracking or {}},
+                {"session-1": DisplayedState(previous_state, 900.0, 900.0)} if previous_state else {}, {},
+                {42: {"status": "idle"}}, seen_session_id, None, "computer-1", "Test Mac", 1000.0).monitors[0].windows[0].agent_sessions[0]
+        for previous_state in ("working", "asking", "done"):
+            self.assertEqual((build_entry(previous_state).status, build_entry(previous_state).status_reason),
+                             ("done", "turn finished"), previous_state)
+        self.assertEqual(build_entry("working", seen_session_id="session-1").status, "idle")  # seen as it ended
+        self.assertEqual(build_entry("done", seen_session_id="session-1").status, "idle")  # seen since
+        for previous_state in ("idle", None):  # no turn under way before
+            self.assertEqual(build_entry(previous_state).status, "idle", previous_state)
+        # Done since 900: cleared with /clear, or seen, after that, it waits no more; before that, it still does.
+        self.assertEqual(build_entry("done", tracking={"finished_turn_cleared_at": 950.0}).status, "idle")
+        self.assertEqual(build_entry("done", tracking={"last_time_tab_was_seen": 950.0}).status, "idle")
+        self.assertEqual(build_entry("done", tracking={"last_time_tab_was_seen": 850.0}).status, "done")
+        # A turn that ends now waits to be seen, also when the tab was seen while it ran.
+        self.assertEqual(build_entry("working", tracking={"last_time_tab_was_seen": 950.0}).status, "done")
+
     def test_session_readings_reach_the_status(self):
         tracking = {"session-1": {"status_change_time": 100.0, "last_time_tab_was_seen": None}}
         snapshot = build_snapshot([make_window("w", [make_tab("1", "claude", status="working")])], tracking=tracking,
@@ -226,6 +249,29 @@ class BuildComputerSnapshotTests(unittest.TestCase):
         self.assertEqual((entry.running_tool_name, entry.running_tool_started_at, entry.status_reason),
                          ("pytest", 990.0, "running pytest"))
         self.assertEqual(build_the_one_entry("idle", {"open_tool_call": subagent_call}).running_tool_name, "")
+
+    def test_an_asking_session_names_its_question_or_the_tool_it_asks_permission_for(self):
+        def find_what_it_asks(open_tool_call, status="waiting", command_line="claude"):
+            entry = build_the_one_entry(status, {"open_tool_call": dict(
+                {"open_tool_started_at": 990.0, "open_tool_question_text": ""}, **open_tool_call)}, command_line)
+            return entry.question_text, entry.tool_the_permission_prompt_is_for
+        self.assertEqual(find_what_it_asks({"open_tool_name": "AskUserQuestion", "open_tool_question_text": "Which color?"}),
+                         ("Which color?", ""))
+        self.assertEqual(find_what_it_asks({"open_tool_name": "Bash"}), ("", "Bash"))
+        # A subagent's prompt is for a call of its own; a question whose text couldn't be read names no tool.
+        for open_tool_name in ("Agent", "Task", "AskUserQuestion"):
+            self.assertEqual(find_what_it_asks({"open_tool_name": open_tool_name}), ("", ""), open_tool_name)
+        self.assertEqual(find_what_it_asks({"open_tool_name": "Bash"}, status="working"), ("", ""))  # not asking
+        # Codex's open calls aren't known to be what its prompts ask about.
+        self.assertEqual(find_what_it_asks({"open_tool_name": "exec"}, command_line="codex"), ("", ""))
+
+    def test_the_snapshot_lists_every_open_tab_also_those_without_an_agent_by_a_name_no_later_tab_gets(self):
+        tmux_window = dict(make_gathered_window("$1", [make_tab("@0", "claude", status="idle")], "tmux"), server_started_at="1797878943")
+        snapshot = build_snapshot([make_window("w1", [make_tab("1", "claude", status="idle"), make_tab("2", "-zsh")]),
+                                   make_window("w2", [make_tab("3", "vim notes.txt")]), tmux_window])
+        self.assertEqual(snapshot.open_tab_identities, ("iTerm2:1", "iTerm2:2", "iTerm2:3", "tmux:@0:1797878943"))
+        self.assertEqual([(entry.tab_id, entry.tab_identity) for _, _, entry in iterate_agent_session_entries(snapshot)],
+                         [("1", "iTerm2:1"), ("@0", "tmux:@0:1797878943")])
 
     def test_snapshot_converts_to_json(self):
         snapshot = build_snapshot([make_window("w", [make_tab("1", "claude", status="waiting")])])

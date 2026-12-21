@@ -7,7 +7,8 @@ import unittest
 from agent_command_tab.agent_adapters import build_built_in_agent_tool_adapters
 from agent_command_tab.app_controller import APPEARANCE_NAMES_BY_CHOICE
 from agent_command_tab.settings_store import (APPEARANCE_CHOICES, DEFAULT_SETTINGS, GLOBAL_SHORTCUT_CHOICES, LIST_COLUMNS,
-                                              LIST_SORT_ORDERS, SHOW_AS_CHOICES, SIDEBAR_EDGES, SIDEBAR_MODES)
+                                              LIST_SORT_ORDERS, SHOW_AS_CHOICES, SIDEBAR_EDGES, SIDEBAR_MODES,
+                                              VOICE_NOTIFICATIONS_CHOICES, VOICE_OF_VOICE_NOTIFICATIONS_CHOICES)
 from agent_command_tab.user_interface.agent_session_outline_view import (COLUMN_DESCRIPTIONS, COLUMN_NAMES_IN_DROP_ORDER,
                                                                         COLUMN_TITLES,
                                                                         LIST_SORT_ORDER_BY_TITLE_NAME, NAME_COLUMN_TITLE,
@@ -15,7 +16,8 @@ from agent_command_tab.user_interface.agent_session_outline_view import (COLUMN_
 from agent_command_tab.user_interface.popover_container import LIST_SORT_ORDER_TITLES
 from agent_command_tab.user_interface.settings_window import (APPEARANCE_TITLES, GLOBAL_SHORTCUT_TITLES,
                                                               LIST_COLUMN_NAMES_IN_SETTINGS_ORDER, SHOW_AS_TITLES,
-                                                              SIDEBAR_EDGE_TITLES, SIDEBAR_MODE_TITLES)
+                                                              SIDEBAR_EDGE_TITLES, SIDEBAR_MODE_TITLES,
+                                                              VOICE_NOTIFICATIONS_TITLES, VOICE_OF_VOICE_NOTIFICATIONS_TITLES)
 
 
 class SettingChoiceTitlesTests(unittest.TestCase):
@@ -23,7 +25,9 @@ class SettingChoiceTitlesTests(unittest.TestCase):
         for titles_by_value, choices in ((SHOW_AS_TITLES, SHOW_AS_CHOICES), (GLOBAL_SHORTCUT_TITLES, GLOBAL_SHORTCUT_CHOICES),
                                          (APPEARANCE_TITLES, APPEARANCE_CHOICES), (APPEARANCE_NAMES_BY_CHOICE, APPEARANCE_CHOICES),
                                          (SIDEBAR_MODE_TITLES, SIDEBAR_MODES),
-                                         (SIDEBAR_EDGE_TITLES, SIDEBAR_EDGES), (LIST_SORT_ORDER_TITLES, LIST_SORT_ORDERS)):
+                                         (SIDEBAR_EDGE_TITLES, SIDEBAR_EDGES), (LIST_SORT_ORDER_TITLES, LIST_SORT_ORDERS),
+                                         (VOICE_NOTIFICATIONS_TITLES, VOICE_NOTIFICATIONS_CHOICES),
+                                         (VOICE_OF_VOICE_NOTIFICATIONS_TITLES, VOICE_OF_VOICE_NOTIFICATIONS_CHOICES)):
             self.assertEqual(list(titles_by_value), choices)
         # Each switch is labeled with its column's title in the list, then what the column shows.
         self.assertEqual(sorted(LIST_COLUMN_NAMES_IN_SETTINGS_ORDER), sorted(LIST_COLUMNS))
