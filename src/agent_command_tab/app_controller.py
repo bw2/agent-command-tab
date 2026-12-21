@@ -170,7 +170,7 @@ def build_offer_to_restore_text(saved_windows):
     if len(names) > SESSIONS_THE_OFFER_TO_RESTORE_NAMES:
         named_lines.append(f"and {len(names) - SESSIONS_THE_OFFER_TO_RESTORE_NAMES} more")
     return (f"Restore {len(names)} agent session{'' if len(names) == 1 else 's'} from before?",
-            "They were running when AgentCommandTab last looked, and no longer run:\n\n" + "\n".join(named_lines))
+            "They were running when AgentCommandTab last looked, but are no longer running:\n\n" + "\n".join(named_lines))
 
 
 class AgentSessionsFromBeforeListOwner:

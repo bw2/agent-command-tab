@@ -6418,7 +6418,7 @@ class AgentSessionsFromBeforeInTheAppTests(unittest.TestCase):
     def test_the_offer_names_the_sessions_and_how_many_more(self):
         title, text = build_offer_to_restore_text(make_saved_windows())
         self.assertEqual(title, "Restore 3 agent sessions from before?")
-        self.assertEqual(text, "They were running when AgentCommandTab last looked, and no longer run:\n\n• planning\n• reviews\n• notes")
+        self.assertEqual(text, "They were running when AgentCommandTab last looked, but are no longer running:\n\n• planning\n• reviews\n• notes")
         many_saved_windows = [dict(make_saved_windows()[0], saved_sessions=[
             make_saved_session_record(f"c{number}", f"session {number}") for number in range(12)])]
         title, text = build_offer_to_restore_text(many_saved_windows)
