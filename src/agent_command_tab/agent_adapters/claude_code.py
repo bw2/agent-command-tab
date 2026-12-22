@@ -13,7 +13,8 @@ from agent_command_tab.agent_process_tree import read_process_arguments_and_envi
 from agent_command_tab.context_window_usage import (choose_claude_code_context_window_tokens, find_claude_code_transcript,
                                                     read_claude_code_model_setting,
                                                     read_context_tokens_and_model_from_claude_code_transcript,
-                                                    read_turn_started_at_from_claude_code_transcript)
+                                                    read_turn_started_at_from_claude_code_transcript,
+                                                    read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript)
 from agent_command_tab.conversation_search_texts import extract_search_texts_from_claude_code_record
 from agent_command_tab.last_message_time_reading import read_last_message_at_from_claude_code_transcript
 from agent_command_tab.open_tool_call_reading import read_open_tool_call_from_claude_code_transcript
@@ -123,6 +124,9 @@ class ClaudeCodeAdapter(AgentToolAdapter):
 
     def read_turn_started_at(self, conversation_file_path):
         return read_turn_started_at_from_claude_code_transcript(conversation_file_path)
+
+    def read_whether_the_turn_only_took_note_of_a_background_task(self, conversation_file_path):
+        return read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript(conversation_file_path)
 
     def read_open_tool_call(self, conversation_file_path):
         return read_open_tool_call_from_claude_code_transcript(conversation_file_path)

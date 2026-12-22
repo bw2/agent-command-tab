@@ -394,6 +394,7 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
         last_message_at=session_reading.get("last_message_at"),
         question_text=question_text,
         tool_the_permission_prompt_is_for=tool_the_permission_prompt_is_for,
+        turn_only_took_note_of_a_background_task=session_reading.get("turn_only_took_note_of_a_background_task", False),
     )
 
 

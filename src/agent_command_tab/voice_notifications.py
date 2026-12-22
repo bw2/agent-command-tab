@@ -1,5 +1,6 @@
 """Voice notifications: an agent session that asks a question, or that finished its turn (whatever
-it left running in the background), says so out loud, unless its tab is the one in front: in the Kokoro voice
+it left running in the background, but not a turn that only took note of a background task that
+ended: AgentSessionEntry.turn_only_took_note_of_a_background_task), says so out loud, unless its tab is the one in front: in the Kokoro voice
 the settings choose (kokoro_speech), or with macOS's `say` command, in the voice chosen in System
 Settings > Accessibility > Spoken Content, when they choose that or until Kokoro's files are downloaded.
 
@@ -138,8 +139,13 @@ def find_kind_of_state_change_to_announce(previous_entry, entry):
 
 def announcement_still_holds(kind, agent_session_entry):
     """Returns whether what a pending announcement of this kind says is still true of the agent
-    session: it still asks ("question"), or is still "done" ("finished"; once its tab is seen, it is idle)."""
-    return agent_session_entry.status == ("asking" if kind == "question" else "done")
+    session: it still asks ("question"), or is still "done" ("finished"; once its tab is seen, it
+    is idle) after a turn that did more than take note of a background task that ended, which
+    Claude Code sends as a turn of its own (turn_only_took_note_of_a_background_task, which may be
+    read only after the turn ended, while the announcement waits)."""
+    if kind == "question":
+        return agent_session_entry.status == "asking"
+    return agent_session_entry.status == "done" and not agent_session_entry.turn_only_took_note_of_a_background_task
 
 
 def build_agent_session_entries_by_tab_identity(snapshot):

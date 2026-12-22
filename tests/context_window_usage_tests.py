@@ -23,7 +23,8 @@ from agent_command_tab.context_window_usage import (choose_claude_code_context_w
                                                     read_context_tokens_from_agy_transcript, read_last_lines, read_last_records,
                                                     read_turn_is_under_way_from_codex_conversation_file,
                                                     read_turn_started_at_from_claude_code_transcript,
-                                                    read_turn_started_at_from_codex_conversation_file)
+                                                    read_turn_started_at_from_codex_conversation_file,
+                                                    read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript)
 from agent_command_tab.dashboard_core import DashboardCore
 from agent_command_tab.dashboard_core_api import ActionRequest, ActionResult
 from gathered_window_builders import make_agent_session
@@ -505,6 +506,23 @@ class ContextWindowUsageTests(unittest.TestCase):
         ])
         self.assertEqual(read_turn_started_at_from_codex_conversation_file(codex_path),
                          datetime.datetime(2026, 10, 19, 2, 43, 17, 92000, datetime.timezone.utc).timestamp())
+
+    def test_a_turn_that_only_took_note_of_a_background_task(self):
+        # As Claude Code 2.1.348 writes the turn a background task's end starts.
+        notification = {"type": "user", "timestamp": "2026-12-21T13:11:08.230Z", "turnOrigin": "task_notification",
+                        "message": {"role": "user", "content": "<task-notification>\n<task-id>bgqke23l3</task-id>"}}
+        reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "The build finished."}]}}
+        tool_call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {}}]}}
+        subagents_tool_call = dict(tool_call, isSidechain=True)
+        for records, expected in (
+                ([{"type": "user", "message": {"content": "build it"}}, notification, reply], True),
+                ([notification, subagents_tool_call, reply], True),  # a subagent's call is no work of the agent's
+                ([notification, tool_call, {"type": "user", "message": {"content": [{"type": "tool_result"}]}}, reply], False),
+                ([notification, reply, {"type": "user", "message": {"content": "now deploy it"}}, reply], False),  # the user's turn
+                ([reply], None)):  # no record that starts a turn in the file's end
+            with self.subTest(records=records):
+                self.assertEqual(read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript(
+                    self.write_lines("claude_task.jsonl", records)), expected)
 
     def test_a_message_from_another_claude_code_session_starts_a_turn(self):
         claude_path = self.write_lines("claude_peer.jsonl", [

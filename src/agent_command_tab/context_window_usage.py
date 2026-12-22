@@ -28,8 +28,8 @@ import os
 import re
 
 from agent_command_tab.settings_store import read_json_file
-from agent_command_tab.claude_code_transcript_records import (RECORD_KINDS_THAT_START_A_TURN, classify_user_record,
-                                                              list_message_blocks)
+from agent_command_tab.claude_code_transcript_records import (RECORD_KINDS_THAT_START_A_TURN, TURN_STARTING_NOTIFICATION_START,
+                                                              classify_user_record, join_text_blocks, list_message_blocks)
 
 BYTES_TO_READ_FROM_THE_END = 512 * 1024
 CODEX_TURN_EVENT_TYPES = ("task_started", "task_complete", "turn_aborted")  # a Codex conversation file's events that start or end a turn
@@ -214,6 +214,23 @@ def read_turn_started_at_from_claude_code_transcript(file_path):
         if (classify_user_record(record, list_message_blocks(record)) in RECORD_KINDS_THAT_START_A_TURN
                 and parse_iso_time(record.get("timestamp"))):
             return parse_iso_time(record.get("timestamp"))
+    return None
+
+
+def read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript(file_path):
+    """Returns whether the current turn, or the last one while none is under way, began with a
+    background task's notification, which Claude Code sends as a turn of its own once a task it
+    left running ends (rather than with a prompt, a typed command or another session's message),
+    and the agent called no tool in it, a subagent's calls aside; None if no record that starts a
+    turn is in the file's end (a long turn's)."""
+    the_agent_called_a_tool = False
+    for record in read_last_records(file_path):
+        blocks = list_message_blocks(record)
+        if classify_user_record(record, blocks) in RECORD_KINDS_THAT_START_A_TURN:
+            return join_text_blocks(blocks).lstrip().startswith(TURN_STARTING_NOTIFICATION_START) and not the_agent_called_a_tool
+        the_agent_called_a_tool = the_agent_called_a_tool or (
+            record.get("type") == "assistant" and not record.get("isSidechain")
+            and any(block.get("type") == "tool_use" for block in blocks))
     return None
 
 

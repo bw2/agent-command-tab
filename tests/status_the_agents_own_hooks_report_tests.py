@@ -84,6 +84,14 @@ class StatusTheAgentsOwnHooksReportTests(TabWhoseStatusInIterm2NothingSetsTestCa
         self.core.note_hook_event(make_event("UserPromptSubmit", 101, sent_at=0.5))
         self.assertEqual(self.track(2.0), "idle")
 
+    def test_a_dialog_opened_before_the_app_first_saw_the_tab_counts_while_claude_codes_own_report_says_it_waits(self):
+        # The app restarted while a question waited for its answer: the saved hook state has its dialog.
+        self.core.note_hook_event(make_event("PermissionRequest", 101, sent_at=0.5))
+        self.report_claude_codes_own_status("waiting")
+        self.assertEqual(self.track(2.0), "waiting")
+        self.report_claude_codes_own_status("idle")  # answered No or Esc, which no event tells
+        self.assertEqual(self.track(3.0), "idle")
+
     def test_a_value_iterm2_sets_after_the_hooks_report_counts(self):
         self.core.note_hook_event(make_event("PermissionRequest", 101, sent_at=5.0))
         self.assertEqual(self.track(6.0), "waiting")
