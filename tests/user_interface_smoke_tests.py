@@ -62,8 +62,10 @@ from agent_command_tab.user_interface.agent_session_outline_view import (COLUMN_
                                                                          COLUMN_TITLES_ROW_PADDING,
                                                                          CONVERSATION_ONLY_MATCH_ROW_ALPHA,
                                                                          CURRENT_TAB_BAR_WIDTH, CURRENT_TAB_BAR_X, DIM_DOT_ALPHA,
-                                                                         GAP_BEFORE_DETAILS, ROW_HEIGHT, ROW_RIGHT_MARGIN,
+                                                                         GAP_BEFORE_DETAILS, GAP_BETWEEN_COLUMNS, ROW_HEIGHT, ROW_RIGHT_MARGIN,
                                                                          SECONDS_A_LIST_MAY_SELECT_A_NEW_WINDOW,
+                                                                         LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS, SPEAKER_ICON_COLOR_STOPS,
+                                                                         choose_speaker_icon_color,
                                                                          SECONDS_TO_WAIT_FOR_A_NEW_WINDOW_TO_SHOW,
                                                                          SMALLEST_TAB_NAME_WIDTH,
                                                                          TEXT_FIELD_INSETS,
@@ -575,8 +577,11 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         self.list_controller.set_shown_columns([])
         row_view.layoutSubtreeIfNeeded()
         self.assertTrue(row_view.column_views["existence_duration"].isHidden())
-        # Only the tool icon column is left: it shows by itself, since Claude Code and Codex both run.
-        self.assertEqual(self.list_controller.measure_right_columns_width(), self.list_controller.column_widths["agent_tool_icon"])
+        # Only the icon columns are left: the tool icon shows by itself, since Claude Code and Codex both
+        # run, and the speaker column always shows.
+        self.assertEqual(self.list_controller.measure_right_columns_width(),
+                         self.list_controller.column_widths["voice_notifications_icon"] + GAP_BETWEEN_COLUMNS
+                         + self.list_controller.column_widths["agent_tool_icon"])
 
     def test_the_bars_around_the_list_are_on_the_lists_background_in_dark_mode_and_on_the_window_in_light_mode(self):
         self.list_controller.apply_snapshot(make_sample_snapshot())
@@ -696,10 +701,10 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         self.assertEqual((title_fields["state"].frame().origin.x, title_fields["state"].frame().size.width),  # in the row's x, which is the panel's
                          (row_view.column_views["state"].frame().origin.x, row_view.column_views["state"].frame().size.width))
         self.assertTrue(title_fields["context_tokens"].isHidden())
-        # "Name" is centered over the names' room, which ends before the leftmost column (here the tool icon's).
+        # "Name" is centered over the names' room, which ends before the leftmost column (the speaker icon's).
         name_title_frame = titles_row_view.name_title_text_field.frame()
         self.assertEqual(name_title_frame.origin.x + name_title_frame.size.width,
-                         row_view.column_views["agent_tool_icon"].frame().origin.x - GAP_BEFORE_DETAILS)
+                         row_view.column_views["voice_notifications_icon"].frame().origin.x - GAP_BEFORE_DETAILS)
 
     def press_and_release_on_the_column_titles_row(self, press_point_in_the_row, release_point_in_the_row):
         """Presses the mouse button at one point of the row of titles and releases it at another, as AppKit delivers
@@ -870,7 +875,7 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         def list_names_of_shown_views_left_to_right(views_by_column_name):
             return sorted((column_name for column_name, view in views_by_column_name.items() if not view.isHidden()),
                           key=lambda column_name: views_by_column_name[column_name].frame().origin.x)
-        column_names_left_to_right = ["agent_tool_icon", "state", "context_tokens", "created_time", "existence_duration",
+        column_names_left_to_right = ["voice_notifications_icon", "agent_tool_icon", "state", "context_tokens", "created_time", "existence_duration",
                                       "time_since_last_message", "cpu_usage", "memory_usage"]
         self.assertEqual(list_names_of_shown_views_left_to_right(self.lay_out_row_view(1).column_views), column_names_left_to_right)
         titles_row_view = self.list_controller.column_titles_row_view
@@ -878,7 +883,7 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         title_fields = titles_row_view.column_title_text_fields
         self.assertEqual(list_names_of_shown_views_left_to_right(title_fields), column_names_left_to_right)
         self.assertEqual([title_fields[column_name].stringValue() for column_name in column_names_left_to_right],
-                         ["", "Status", "Tokens", "Created", "Age", "Last Msg", "CPU", "Memory"])
+                         ["", "", "Status", "Tokens", "Created", "Age", "Last Msg", "CPU", "Memory"])
         self.assertEqual(list(self.dropdown_panel_controller.list_sort_order_popup.itemTitles()),
                          ["Tab Order", "Status", "Name", "Tokens", "Age", "Last Msg", "Memory", "CPU"])
 
@@ -896,8 +901,9 @@ class UserInterfaceSmokeTests(unittest.TestCase):
             if shown_column_names not in shown_column_names_as_the_sidebar_narrows:
                 shown_column_names_as_the_sidebar_narrows.append(shown_column_names)
         self.assertEqual(shown_column_names_as_the_sidebar_narrows, [
-            ["agent_tool_icon", "state", "context_tokens", "time_since_last_message"], ["agent_tool_icon", "state", "context_tokens"],
-            ["agent_tool_icon", "state"], ["state"], []])
+            ["voice_notifications_icon", "agent_tool_icon", "state", "context_tokens", "time_since_last_message"],
+            ["voice_notifications_icon", "agent_tool_icon", "state", "context_tokens"],
+            ["voice_notifications_icon", "agent_tool_icon", "state"], ["voice_notifications_icon", "state"], ["state"], []])
 
     def test_a_time_that_grows_in_a_column_that_is_not_shown_does_not_refill_its_row(self):
         now = time.time()
@@ -1783,10 +1789,11 @@ class UserInterfaceSmokeTests(unittest.TestCase):
                           "Pause session", "---", "Save session", "Restore sessions…", "---",
                           "/compact", "/clear", "Kill session"])
 
-    def test_the_speaker_column_shows_with_selected_sessions_and_a_click_on_it_or_the_menu_changes_a_tab(self):
+    def test_the_speaker_column_always_shows_and_a_click_on_it_or_the_menu_changes_a_tab(self):
         self.list_controller.apply_snapshot(make_sample_snapshot())  # row 1 is tab "1", row 2 tab "2"
         self.window.contentView().layoutSubtreeIfNeeded()
-        self.assertTrue(self.lay_out_row_view(1).column_views["voice_notifications_icon"].isHidden())  # Off
+        off_speaker_view = self.lay_out_row_view(1).column_views["voice_notifications_icon"]
+        self.assertEqual((off_speaker_view.isHidden(), off_speaker_view.image()), (False, None))  # Off: the column, no speaker
         self.list_controller.set_voice_notification_settings("selected_sessions", ["iTerm2:1"])
         self.window.contentView().layoutSubtreeIfNeeded()
         speaker_views = [self.lay_out_row_view(row).column_views["voice_notifications_icon"] for row in (1, 2)]
@@ -1807,11 +1814,33 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         disable_item = self.build_right_click_menu_items_by_title(1)["Disable voice notifications"]
         self.list_controller.menuChangeVoiceNotifications_(disable_item)
         self.assertEqual(self.owner.voice_notification_changes[-1], (["iTerm2:1"], False))
-        # With all sessions, the column hides, and the menu still offers to disable them.
+        # With all sessions, every row has a speaker, and the menu offers to disable them.
         self.list_controller.set_voice_notification_settings("all_sessions", ["iTerm2:1"])
         self.window.contentView().layoutSubtreeIfNeeded()
-        self.assertTrue(self.lay_out_row_view(1).column_views["voice_notifications_icon"].isHidden())
+        self.assertIsNotNone(self.lay_out_row_view(2).column_views["voice_notifications_icon"].image())
         self.assertIn("Disable voice notifications", self.build_right_click_menu_titles(2))
+
+    def test_a_speaker_lights_up_after_its_session_spoke_and_fades_back_to_gray(self):
+        self.assertEqual(choose_speaker_icon_color(None, True), SPEAKER_ICON_COLOR_STOPS[-1][1])  # never spoke: gray
+        for seconds, color in SPEAKER_ICON_COLOR_STOPS:  # yellow, orange, red, then gray after a minute
+            self.assertEqual(choose_speaker_icon_color(seconds, True), color)
+        self.assertEqual(choose_speaker_icon_color(10.0, True), (1.0, 0.75, 0.0))  # halfway from yellow to orange
+        self.assertEqual(choose_speaker_icon_color(600.0, True), SPEAKER_ICON_COLOR_STOPS[-1][1])
+        # In light mode the yellow is deeper; the rest is the same.
+        self.assertEqual(choose_speaker_icon_color(0.0, False), LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS[0][1])
+        self.assertEqual(choose_speaker_icon_color(40.0, False), SPEAKER_ICON_COLOR_STOPS[2][1])
+        self.list_controller.apply_snapshot(make_sample_snapshot())
+        self.list_controller.set_voice_notification_settings("all_sessions", [])
+        self.window.contentView().layoutSubtreeIfNeeded()
+        self.list_controller.note_voice_notification("iTerm2:2", time.time())
+        for appearance_name, color_stops in ((NSAppearanceNameAqua, LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS),
+                                             (NSAppearanceNameDarkAqua, SPEAKER_ICON_COLOR_STOPS)):
+            self.window.setAppearance_(NSAppearance.appearanceNamed_(appearance_name))
+            speaker_views = [self.lay_out_row_view(row).column_views["voice_notifications_icon"] for row in (1, 2)]
+            self.list_controller.fill_row_view(self.lay_out_row_view(2), self.list_controller.outline_view.itemAtRow_(2))
+            tint_colors = [view.contentTintColor().colorUsingColorSpace_(NSColorSpace.sRGBColorSpace()) for view in speaker_views]
+            self.assertEqual([tuple(round(component, 2) for component in (color.redComponent(), color.greenComponent(), color.blueComponent()))
+                              for color in tint_colors], [color_stops[-1][1], color_stops[0][1]], appearance_name)
 
     def test_session_info_and_copy_contact_info_in_the_tab_menu(self):
         self.list_controller.apply_snapshot(make_sample_snapshot_with_changes_by_tab_id(
@@ -2579,12 +2608,13 @@ class UserInterfaceSmokeTests(unittest.TestCase):
         # The rest go too, the state last, so the names stay readable.
         self.assertEqual(sum(self.list_controller.column_widths.values()), 0)
         self.assertGreaterEqual(self.list_controller.measure_room_left_for_tab_names(), SMALLEST_TAB_NAME_WIDTH)
-        self.window.setContentSize_((300, 260))
+        self.window.setContentSize_((340, 260))
         self.window.contentView().layoutSubtreeIfNeeded()
         self.assertGreater(self.list_controller.column_widths["state"], 0)  # kept while there is room for it
-        # The context goes before the icon column.
+        # The context goes before the icon columns (the speaker's, which always shows, goes after the tool's).
         self.assertEqual(self.list_controller.column_widths["context_tokens"], 0)
         self.assertGreater(self.list_controller.column_widths["agent_tool_icon"], 0)
+        self.assertGreater(self.list_controller.column_widths["voice_notifications_icon"], 0)
 
     def test_a_column_keeps_spare_room_so_a_digit_more_or_less_doesnt_move_it(self):
         character = 7.0

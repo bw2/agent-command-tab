@@ -395,16 +395,20 @@ class AppController(NSObject):
     @objc.python_method
     def speak_voice_announcements_that_are_due(self):
         """Speaks the pending voice announcements whose wait is over and whose state still holds in
-        the latest snapshot (voice_notifications.take_announcements_that_are_due)."""
+        the latest snapshot (voice_notifications.take_announcements_that_are_due), and has every list
+        light up the speaker icons of their tabs (AgentSessionListController.note_voice_notification)."""
         with self.latest_snapshot_lock:
             snapshot = self.latest_snapshot
-        texts_to_speak, self.pending_voice_announcements = take_announcements_that_are_due(
-            self.pending_voice_announcements, snapshot, self.settings, time.time())
+        now = time.time()
+        tab_identities_and_texts_to_speak, self.pending_voice_announcements = take_announcements_that_are_due(
+            self.pending_voice_announcements, snapshot, self.settings, now)
         if self.verbose:
-            print(f"voice notifications: check at {time.time():.1f} speaks {texts_to_speak}; still pending "
+            print(f"voice notifications: check at {now:.1f} speaks {tab_identities_and_texts_to_speak}; still pending "
                   f"{self.pending_voice_announcements}", flush=True)
-        for text in texts_to_speak:
+        for tab_identity, text in tab_identities_and_texts_to_speak:
             self.voice_announcement_speaker.speak(text, self.settings["voice_of_voice_notifications"])
+            for list_controller in self.list_all_list_controllers():
+                list_controller.note_voice_notification(tab_identity, now)
 
     @objc.python_method
     def build_commands_that_speak_in_the_voice(self, texts, voice_of_voice_notifications):

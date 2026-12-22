@@ -174,9 +174,9 @@ def add_announcements_of_state_changes(pending_announcements, previous_entries_b
 
 
 def take_announcements_that_are_due(pending_announcements, snapshot, settings, now):
-    """Returns (the texts to speak now, the announcements still pending). An announcement that is
-    due is spoken only if its session still has voice notifications, what it says still holds
-    (announcement_still_holds), and its tab isn't in front; else it is dropped.
+    """Returns ([(tab identity, text to speak now)], the announcements still pending). An
+    announcement that is due is spoken only if its session still has voice notifications, what it
+    says still holds (announcement_still_holds), and its tab isn't in front; else it is dropped.
 
     Args:
         pending_announcements: PendingVoiceAnnouncement list, in the order they were added.
@@ -185,7 +185,7 @@ def take_announcements_that_are_due(pending_announcements, snapshot, settings, n
         now: The current time.
     """
     entries_by_tab_identity = build_agent_session_entries_by_tab_identity(snapshot)
-    texts_to_speak = []
+    tab_identities_and_texts_to_speak = []
     announcements_still_pending = []
     for announcement in pending_announcements:
         if announcement.due_at > now:
@@ -194,8 +194,8 @@ def take_announcements_that_are_due(pending_announcements, snapshot, settings, n
         entry = entries_by_tab_identity.get(announcement.tab_identity)
         if (entry is not None and session_has_voice_notifications(settings, announcement.tab_identity) and not entry.is_in_front
                 and announcement_still_holds(announcement.kind, entry)):
-            texts_to_speak.append(build_announcement_text(entry, announcement.kind))
-    return texts_to_speak, announcements_still_pending
+            tab_identities_and_texts_to_speak.append((announcement.tab_identity, build_announcement_text(entry, announcement.kind)))
+    return tab_identities_and_texts_to_speak, announcements_still_pending
 
 
 def make_tool_name_speakable(tool_name):

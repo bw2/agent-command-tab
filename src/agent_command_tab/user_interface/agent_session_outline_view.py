@@ -57,7 +57,7 @@ from agent_command_tab.snapshot_data_classes import (build_window_title_shown_in
 from agent_command_tab.user_interface.agent_tool_icons import build_agent_tool_icons, build_text_image, describe_agent_tool_icon
 from agent_command_tab.user_interface.control_helpers import (add_menu_item_that_sends_action_to_target,
                                                               is_a_command_press_of_letter, show_symbol_on_button)
-from agent_command_tab.user_interface.named_colors import build_color_from_name, choose_list_background_color
+from agent_command_tab.user_interface.named_colors import appearance_is_dark, build_color_from_name, choose_list_background_color
 from agent_command_tab.user_interface.pointing_hand_button import PointingHandButton
 from agent_command_tab.user_interface.process_and_session_info_alerts import shorten_command_for_alert
 from agent_command_tab.user_interface.row_text_rendering import (DOT_GLYPH_AND_COLOR_BY_STATE,
@@ -114,7 +114,7 @@ CHARACTERS_A_COLUMN_MAY_LOSE = 2
 # A tab row's columns at its right edge, left to right: settings_store.LIST_COLUMNS, which the
 # settings can show or hide, the agent tool's icon, which shows by itself when two or more
 # agent tools run, and the speaker icon of a session with voice notifications on, whose column
-# shows while the settings give them to selected sessions (a click on it turns them on or off).
+# always shows (a click on it turns them on or off).
 # Each comes with the RowTextParts field it shows (None for the two icon columns). The state is
 # left-aligned in its column; the others are right-aligned. The icons and the state come first,
 # right after the name, and CPU before memory.
@@ -141,6 +141,14 @@ COLUMN_TITLES = {
 VOICE_NOTIFICATIONS_ICON_SYMBOL_NAME = "speaker.wave.2.fill"
 VOICE_NOTIFICATIONS_ICON_FALLBACK_TEXT = "🔊"  # before macOS 11, which has no SF Symbols
 VOICE_NOTIFICATIONS_ICON_POINT_SIZE = 10
+# The speaker icon's color (sRGB red, green, blue) at so many seconds after its session's voice
+# notification, between which it changes gradually: bright yellow, then orange, then red, then
+# back to the gray it rests in (choose_speaker_icon_color), over a minute.
+SPEAKER_ICON_COLOR_STOPS = [(0.0, (1.0, 0.92, 0.0)), (20.0, (1.0, 0.58, 0.0)), (40.0, (1.0, 0.23, 0.19)),
+                            (60.0, (0.56, 0.56, 0.58))]
+# In light mode the yellow is a deeper one, which shows on the list's very light gray, where the
+# bright yellow barely does.
+LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS = [(0.0, (0.93, 0.68, 0.0))] + SPEAKER_ICON_COLOR_STOPS[1:]
 # The hover text of a tab row's speaker icon column, by whether its session has voice notifications on.
 VOICE_NOTIFICATIONS_ICON_TOOL_TIPS = {
     True: "Voice notifications are on: this session says out loud when it asks a question or finishes, "
@@ -591,6 +599,21 @@ class RowButton(PointingHandButton):
             objc.super(RowButton, self).mouseDown_(event)  # returns once the button is up, after the action
         finally:
             list_controller.row_released()
+
+
+def choose_speaker_icon_color(seconds_since_the_voice_notification, is_dark_mode):
+    """Returns the speaker icon's color, (red, green, blue) in sRGB from 0 to 1, so many seconds
+    after its session's last voice notification (None for none): along SPEAKER_ICON_COLOR_STOPS
+    (LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS in light mode), changing evenly between two stops, and the
+    resting gray, the last stop, before the first and after the last."""
+    color_stops = SPEAKER_ICON_COLOR_STOPS if is_dark_mode else LIGHT_MODE_SPEAKER_ICON_COLOR_STOPS
+    if seconds_since_the_voice_notification is None or seconds_since_the_voice_notification < 0:
+        return color_stops[-1][1]
+    for (start_seconds, start_color), (end_seconds, end_color) in zip(color_stops, color_stops[1:]):
+        if seconds_since_the_voice_notification < end_seconds:
+            share_of_the_way = (seconds_since_the_voice_notification - start_seconds) / (end_seconds - start_seconds)
+            return tuple(start + (end - start) * share_of_the_way for start, end in zip(start_color, end_color))
+    return color_stops[-1][1]
 
 
 def make_row_icon_image_view():
@@ -1087,6 +1110,9 @@ class AgentSessionListController(NSObject):
         self.voice_notification_settings = {name: DEFAULT_SETTINGS[name]
                                             for name in ("voice_notifications", "tab_identities_with_voice_notifications")}
         self.voice_notifications_icon = build_voice_notifications_icon(self.regular_font)
+        # When each tab's session last spoke a voice notification (note_voice_notification), for its
+        # speaker icon's color (choose_speaker_icon_color); kept only while that color changes.
+        self.voice_notification_times_by_tab_identity = {}
         self.outline_view = self.build_outline_view()
         self.column_titles_row_view = self.build_column_titles_row_view()
         self.fill_column_titles()
@@ -1394,23 +1420,38 @@ class AgentSessionListController(NSObject):
 
     @objc.python_method
     def set_voice_notification_settings(self, voice_notifications, tab_identities_with_voice_notifications):
-        """Shows the settings' voice notifications from now on: the speaker icon column while they
-        are for selected sessions, with the icon on the rows of the tabs that have them."""
+        """Shows the settings' voice notifications from now on: the speaker icon on the rows of the
+        tabs that have them (every tab's with "all_sessions", none with "off")."""
         voice_notification_settings = {"voice_notifications": voice_notifications,
                                        "tab_identities_with_voice_notifications": list(tab_identities_with_voice_notifications)}
         if voice_notification_settings == self.voice_notification_settings:
             return
         self.voice_notification_settings = voice_notification_settings
-        self.measure_right_columns()
         self.redraw_visible_rows()
-        self.on_rows_size_changed()
+
+    @objc.python_method
+    def note_voice_notification(self, tab_identity, spoken_at):
+        """Has the speaker icon of the tab's row (AgentSessionEntry.tab_identity) show that its
+        session spoke a voice notification at spoken_at: its color then changes over the next
+        minute (choose_speaker_icon_color), which the 0.6-second refresh redraws."""
+        self.voice_notification_times_by_tab_identity = {
+            other_tab_identity: other_spoken_at
+            for other_tab_identity, other_spoken_at in self.voice_notification_times_by_tab_identity.items()
+            if spoken_at - other_spoken_at < SPEAKER_ICON_COLOR_STOPS[-1][0]}
+        self.voice_notification_times_by_tab_identity[tab_identity] = spoken_at
+        self.redraw_visible_rows()
+
+    @objc.python_method
+    def choose_speaker_icon_color_of_tab_row(self, item, now):
+        """Returns the color of a tab row's speaker icon now, in the list's light or dark mode (choose_speaker_icon_color)."""
+        spoken_at = self.voice_notification_times_by_tab_identity.get(item.entry.tab_identity)
+        return choose_speaker_icon_color(None if spoken_at is None else now - spoken_at,
+                                         appearance_is_dark(self.outline_view.effectiveAppearance()))
 
     @objc.python_method
     def tab_row_shows_the_voice_notifications_icon(self, item):
-        """Whether the row is a tab row whose session has voice notifications on, while the
-        speaker icon column shows (voice notifications for selected sessions)."""
-        return (item.kind == "tab" and self.voice_notification_settings["voice_notifications"] == "selected_sessions"
-                and session_has_voice_notifications(self.voice_notification_settings, item.entry.tab_identity))
+        """Whether the row is a tab row whose session has voice notifications on."""
+        return item.kind == "tab" and session_has_voice_notifications(self.voice_notification_settings, item.entry.tab_identity)
 
     @objc.python_method
     def change_voice_notifications_of_the_row_under_a_click(self, event):
@@ -2112,10 +2153,13 @@ class AgentSessionListController(NSObject):
         # again, which keeps the 0.6-second refresh cheap with many rows. The text of a column that
         # doesn't show (its width is 0) is no part of the look, so a time nobody sees doesn't refill
         # the row as it grows.
+        # The speaker icon's color, to the hundredth, so a row is refilled only when it changes visibly.
+        speaker_icon_color = (tuple(round(component, 2) for component in self.choose_speaker_icon_color_of_tab_row(item, time.time()))
+                              if self.tab_row_shows_the_voice_notifications_icon(item) else None)
         look = (parts._replace(**{parts_field_name: "" for column_name, parts_field_name in TAB_ROW_COLUMNS
                                   if parts_field_name and not self.column_widths[column_name]}),
                 item.kind, is_in_front, shows_disclosure_button, self.row_is_open(item),
-                tuple(self.column_widths.values()), bool(item.child_items), self.tab_row_shows_the_voice_notifications_icon(item))
+                tuple(self.column_widths.values()), bool(item.child_items), speaker_icon_color)
         if look == row_view.look:
             return
         row_view.look = look
@@ -2154,9 +2198,10 @@ class AgentSessionListController(NSObject):
         for column_name, parts_field_name in TAB_ROW_COLUMNS:
             column_view = row_view.column_views[column_name]
             if column_name == "voice_notifications_icon":
-                shows_the_icon = self.tab_row_shows_the_voice_notifications_icon(item)
-                column_view.setImage_(self.voice_notifications_icon if shows_the_icon else None)
-                column_view.setToolTip_(VOICE_NOTIFICATIONS_ICON_TOOL_TIPS[shows_the_icon] if item.kind == "tab" else None)
+                column_view.setImage_(self.voice_notifications_icon if speaker_icon_color else None)
+                if speaker_icon_color:  # the symbol is a template image, drawn in this color
+                    column_view.setContentTintColor_(NSColor.colorWithSRGBRed_green_blue_alpha_(*speaker_icon_color, 1.0))
+                column_view.setToolTip_(VOICE_NOTIFICATIONS_ICON_TOOL_TIPS[bool(speaker_icon_color)] if item.kind == "tab" else None)
             elif parts_field_name is None:
                 column_view.setImage_(self.find_agent_tool_icon(parts.agent_tool_name) if parts.agent_tool_name else None)
                 column_view.setToolTip_(describe_agent_tool_icon(parts.agent_tool_name) if parts.agent_tool_name else None)
@@ -2232,7 +2277,7 @@ class AgentSessionListController(NSObject):
         and shrink one only when its texts get clearly narrower (choose_room_for_a_columns_texts),
         so the columns don't move as numbers change by a digit. The tool icon column's width fits the widest tool
         icon, or is 0 when all agent sessions use the same tool; the speaker icon column's fits the
-        speaker while voice notifications are for selected sessions, else it is 0. A narrow sidebar or window then
+        speaker whenever there are rows. A narrow sidebar or window then
         drops columns in COLUMN_NAMES_IN_DROP_ORDER to keep room for names."""
         self.list_width_at_the_last_measure = self.outline_view.bounds().size.width
         # The rows Hide Idle doesn't hide; during a search, every tab's, since any may match, so the
@@ -2247,10 +2292,8 @@ class AgentSessionListController(NSObject):
             for entry in agent_session_entries for child_process in entry.child_processes]
         for column_name, parts_field_name in TAB_ROW_COLUMNS:
             if column_name == "voice_notifications_icon":
-                # Also while no session has them on, so a click in it can turn them on.
-                self.column_widths[column_name] = (
-                    self.voice_notifications_icon.size().width
-                    if agent_session_entries and self.voice_notification_settings["voice_notifications"] == "selected_sessions" else 0)
+                # Whenever there are rows, also while no session has them on, so a click in it can turn them on.
+                self.column_widths[column_name] = self.voice_notifications_icon.size().width if agent_session_entries else 0
                 continue
             if parts_field_name is None:
                 agent_tool_names = {entry.agent_tool_name for entry in agent_session_entries}

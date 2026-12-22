@@ -170,7 +170,8 @@ class AnnouncementsThatAreDueTests(unittest.TestCase):
             make_entry("5", "asking"))  # voice notifications are off for it; 6 has closed
         settings = make_settings("selected_sessions", [tab(tab_id) for tab_id in ("1", "2", "3", "4", "6")])
         self.assertEqual(take_announcements_that_are_due(pending_announcements + [later_announcement], snapshot, settings, NOW),
-                         (["The Planning session has a question", "The Review session has finished"], [later_announcement]))
+                         ([(tab("1"), "The Planning session has a question"), (tab("3"), "The Review session has finished")],
+                          [later_announcement]))
 
 
 class AnnouncementTextTests(unittest.TestCase):
@@ -199,10 +200,12 @@ class AnnouncementTextTests(unittest.TestCase):
 
 class AppControllerVoiceNotificationsTests(unittest.TestCase):
     def make_app_controller(self, settings):
+        self.list_controller = unittest.mock.Mock()  # each list lights up the speaker of a tab that spoke
         return make_stand_in_app_controller_with_real_methods(
             ["follow_the_snapshot_with_voice_notifications", "speak_voice_announcements_that_are_due"],
             settings=settings, latest_snapshot_lock=threading.Lock(), latest_snapshot=None,
-            agent_session_entries_by_tab_identity_in_the_last_snapshot={}, pending_voice_announcements=[], verbose=False)
+            agent_session_entries_by_tab_identity_in_the_last_snapshot={}, pending_voice_announcements=[], verbose=False,
+            **{"list_all_list_controllers.return_value": [self.list_controller]})
 
     def deliver(self, app_controller, snapshot, now):
         app_controller.latest_snapshot = snapshot
@@ -226,6 +229,7 @@ class AppControllerVoiceNotificationsTests(unittest.TestCase):
         self.speak_what_is_due(app_controller, NOW + 2)  # too soon
         self.assertEqual(app_controller.voice_announcement_speaker.speak.call_count, 0)
         self.speak_what_is_due(app_controller, NOW + 1 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)
+        self.list_controller.note_voice_notification.assert_called_once_with(tab("1"), NOW + 1 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)
         app_controller.voice_announcement_speaker.speak.assert_called_once_with(
             "The Planning session has a question: Which color?", "af_heart")
         self.assertEqual(app_controller.pending_voice_announcements, [])

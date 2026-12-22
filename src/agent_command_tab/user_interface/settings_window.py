@@ -309,8 +309,8 @@ class SettingsWindowController(WindowFrameSavingController):
         self.voice_notifications_popup = self.make_popup(VOICE_NOTIFICATIONS_TITLES, self.settings["voice_notifications"])
         self.voice_notifications_popup.setToolTip_(
             "Has agent sessions say out loud, in the voice chosen under Voice, "
-            "when they ask a question or finish, while their tab isn't the one in front. With Selected sessions, a "
-            "click on a row's speaker column, or Enable voice notifications in its menu, chooses the sessions")
+            "when they ask a question or finish, while their tab isn't the one in front. A click on a row's speaker "
+            "column, or Enable voice notifications in its menu, chooses the sessions (Selected sessions)")
         self.voice_of_voice_notifications_popup = self.make_popup(VOICE_OF_VOICE_NOTIFICATIONS_TITLES,
                                                                   self.settings["voice_of_voice_notifications"])
         self.voice_of_voice_notifications_popup.setToolTip_(
