@@ -173,15 +173,6 @@ class AnnouncementsThatAreDueTests(unittest.TestCase):
                          ([(tab("1"), "The Planning session has a question"), (tab("3"), "The Review session has finished")],
                           [later_announcement]))
 
-    def test_the_end_of_a_turn_that_only_took_note_of_a_background_task_isnt_announced(self):
-        # Read from its conversation file once the turn had ended, while the announcement waited.
-        pending_announcements = [PendingVoiceAnnouncement(tab(tab_id), "finished", NOW) for tab_id in ("1", "2")]
-        snapshot = make_snapshot(make_entry("1", "done", "Build", turn_only_took_note_of_a_background_task=True),
-                                 make_entry("2", "done", "Review"))  # a tool the agent called after the notification: work
-        settings = make_settings("all_sessions")
-        self.assertEqual(take_announcements_that_are_due(pending_announcements, snapshot, settings, NOW),
-                         ([(tab("2"), "The Review session has finished")], []))
-
 
 class AnnouncementTextTests(unittest.TestCase):
     def test_what_is_said(self):

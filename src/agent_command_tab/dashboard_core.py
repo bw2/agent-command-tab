@@ -112,7 +112,7 @@ CONVERSATION_FILE_RECHECK_SECONDS = 60  # a conversation file found: looked up a
 # which belongs to the agent process (snapshot_builder.turns_of_the_agent_run_outside_its_tab): an
 # ambiguous lookup must not let Pause stop a client of Codex's shared server.
 CONVERSATION_FILE_READING_NAMES = ("context_tokens", "context_window_tokens", "open_tool_call", "conversation_shows_a_turn_under_way",
-                                   "last_message_at", "turn_only_took_note_of_a_background_task")
+                                   "last_message_at")
 # Actions that only read what the core already knows: they don't ask for a fresh gather of the
 # terminals, which every other action does (perform_action). The list's search and the Saved
 # sessions window's ask at each change of the text searched for, and change nothing that a gather
@@ -2404,10 +2404,6 @@ class DashboardCore:
                 if "status_value_may_be_the_last_agents" not in tracking and now in (
                         tracking.get("turn_started_at"), tracking.get("last_turn_ended_at")):
                     self.note_that_the_agent_has_had_a_message(session_id)  # a turn of its own started or ended just now
-                if tracking.get("last_turn_ended_at") == now:
-                    # Read at once whether the turn only took note of a background task, before its
-                    # end is announced (voice_notifications.announcement_still_holds).
-                    self.conversation_file_reading_needed.set()
                 if (previous_tracking is not None and tracking is not previous_tracking
                         and map_iterm2_status_value_to_state(first_session["status"]) == "asking"):
                     self.screen_check_needed.set()
@@ -3247,8 +3243,6 @@ class DashboardCore:
         open_tool_call = await asyncio.to_thread(agent_session["adapter"].read_open_tool_call, path)
         last_message_at = await asyncio.to_thread(agent_session["adapter"].read_last_message_at, path)
         turn_is_under_way = await asyncio.to_thread(agent_session["adapter"].read_turn_is_under_way, path)
-        turn_only_took_note_of_a_background_task = await asyncio.to_thread(
-            agent_session["adapter"].read_whether_the_turn_only_took_note_of_a_background_task, path)
         turns_run_outside_the_tab = await asyncio.to_thread(
             agent_session["adapter"].read_turns_run_outside_the_tab, path, agent_session["process_id"])
         # The lines added since the last read (all of them for a file not read before), for the list's search.
@@ -3282,8 +3276,6 @@ class DashboardCore:
         # The open tool call is replaced each time: the agent writes little after a call it waits
         # on, so a file's end without one nearly always means that none is open.
         self.note_reading_value(session_id, "open_tool_call", open_tool_call)
-        # Replaced each time too: a turn too long for the file's end to tell is no such turn.
-        self.note_reading_value(session_id, "turn_only_took_note_of_a_background_task", turn_only_took_note_of_a_background_task is True)
         self.note_reading_value(session_id, "process_id_whose_turns_run_outside_the_tab",
                                 agent_session["process_id"] if turns_run_outside_the_tab else None)
         open_tool_started_at = (open_tool_call or {}).get("open_tool_started_at")

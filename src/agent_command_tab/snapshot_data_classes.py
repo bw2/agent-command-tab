@@ -17,7 +17,6 @@ AGENT_SESSION_ENTRY_DEFAULTS_BY_OPTIONAL_FIELD = {
     "memory_bytes": None, "cpu_percent": None, "slash_commands": (), "is_paused_with_the_processes_below_it": False,
     "child_processes": (), "can_be_paused_while_it_runs": True, "turns_run_outside_the_tab": False,
     "last_message_at": None, "question_text": "", "tool_the_permission_prompt_is_for": "", "tab_identity": "",
-    "turn_only_took_note_of_a_background_task": False,
 }
 AgentSessionEntry = collections.namedtuple(
     "AgentSessionEntry",
@@ -59,12 +58,7 @@ AgentSessionEntry.__doc__ = ("One terminal tab (an iTerm2 tab, or a tmux window)
                              "Code's AskUserQuestion tool), and tool_the_permission_prompt_is_for the tool it asks "
                              "permission to use (\"Bash\"), each \"\" when unknown or for another kind of asking "
                              "(snapshot_builder.find_what_an_asking_agent_asks); a voice notification reads them out. "
-                             "tab_identity names the tab for good (build_tab_identity), for a setting kept for it. "
-                             "turn_only_took_note_of_a_background_task is True while the current or last turn is one "
-                             "that a background task's notification started (a Claude Code task that ended) and in "
-                             "which the agent called no tool, by its conversation file "
-                             "(context_window_usage.read_whether_the_turn_only_took_note_of_a_background_task_from_claude_code_transcript); "
-                             "its end isn't announced (voice_notifications.announcement_still_holds).")
+                             "tab_identity names the tab for good (build_tab_identity), for a setting kept for it.")
 
 ChildProcessEntry = collections.namedtuple(
     "ChildProcessEntry", ["process_id", "command_text", "started_at", "is_background_shell", "memory_bytes", "cpu_percent"])

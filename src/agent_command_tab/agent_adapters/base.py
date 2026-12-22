@@ -181,12 +181,6 @@ class AgentToolAdapter:
         tell. Called in a worker thread."""
         return None
 
-    def read_whether_the_turn_only_took_note_of_a_background_task(self, conversation_file_path):
-        """Returns whether the current or last turn began with the notification of a background
-        task that ended and the agent called no tool in it, from the conversation file, or None
-        when it can't tell. Called in a worker thread."""
-        return None
-
     def read_turns_run_outside_the_tab(self, conversation_file_path, agent_process_id):
         """Returns whether the turns and commands of the agent process's conversation run in a
         process outside the tab (Codex's shared background server), which a pause of the tab's
