@@ -92,27 +92,20 @@ def choose_tool_the_agent_is_waiting_on(state, session_reading, now):
 
 # Open tool calls an asking agent's permission prompt is never named for: a call that runs another
 # agent (the prompt is then that agent's, for a call of its own, which the main conversation file
-# doesn't hold), and a question call (AskUserQuestion) whose question couldn't be read.
+# doesn't hold), and a question call (AskUserQuestion), which asks a question rather than permission.
 TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR = frozenset({"Agent", "Task", CLAUDE_CODE_QUESTION_TOOL_NAME})
 
 
-def find_what_an_asking_agent_asks(state, session_reading, permission_prompts_are_for_the_open_tool_call):
-    """Returns (question text, the tool a permission prompt is for) of an asking agent session, from
-    the open tool call its conversation file last showed (open_tool_call_reading): the first question
-    of an open AskUserQuestion call, else, for a tool whose permission prompts are for its open call
-    (AgentToolAdapter.permission_prompts_are_for_the_open_tool_call), that call's tool, unless it is
-    one of TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR. ("", "") when the session isn't asking, or
-    the file doesn't tell."""
-    if state != "asking":
-        return "", ""
-    open_tool_call = session_reading.get("open_tool_call") or {}
-    question_text = open_tool_call.get("open_tool_question_text") or ""
-    if question_text:
-        return question_text, ""
-    open_tool_name = open_tool_call.get("open_tool_name") or ""
-    if permission_prompts_are_for_the_open_tool_call and open_tool_name not in TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR:
-        return "", open_tool_name
-    return "", ""
+def find_tool_an_asking_agent_asks_permission_for(state, session_reading, permission_prompts_are_for_the_open_tool_call):
+    """Returns the tool the permission prompt of an asking agent session is for, from the open tool
+    call its conversation file last showed (open_tool_call_reading), for a tool whose permission
+    prompts are for its open call (AgentToolAdapter.permission_prompts_are_for_the_open_tool_call),
+    unless that call is one of TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR; "" when the session
+    isn't asking, or the file doesn't tell."""
+    if state != "asking" or not permission_prompts_are_for_the_open_tool_call:
+        return ""
+    open_tool_name = (session_reading.get("open_tool_call") or {}).get("open_tool_name") or ""
+    return "" if open_tool_name in TOOLS_A_PERMISSION_PROMPT_IS_NOT_NAMED_FOR else open_tool_name
 
 
 def build_tab_identity_of_gathered_tab(gathered_window, gathered_tab):
@@ -364,8 +357,6 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
     running_tool = choose_tool_the_agent_is_waiting_on(state, session_reading, now)
     if running_tool is not None and not reason:  # its reason names what running_tool_name names
         reason = f"running {running_tool[0]}"
-    question_text, tool_the_permission_prompt_is_for = find_what_an_asking_agent_asks(
-        state, session_reading, agent_session["adapter"].permission_prompts_are_for_the_open_tool_call)
     return AgentSessionEntry(
         tab_id=gathered_tab["tab_id"],
         session_id=session_id,
@@ -392,8 +383,8 @@ def build_agent_session_entry(gathered_tab, agent_session, claude_agent_record, 
         background_task_count=session_reading.get("background_task_count", 0),
         child_processes=session_reading.get("child_processes", ()),
         last_message_at=session_reading.get("last_message_at"),
-        question_text=question_text,
-        tool_the_permission_prompt_is_for=tool_the_permission_prompt_is_for,
+        tool_the_permission_prompt_is_for=find_tool_an_asking_agent_asks_permission_for(
+            state, session_reading, agent_session["adapter"].permission_prompts_are_for_the_open_tool_call),
     )
 
 

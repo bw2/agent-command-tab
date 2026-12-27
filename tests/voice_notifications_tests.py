@@ -8,7 +8,7 @@ from agent_command_tab import kokoro_speech
 from agent_command_tab.settings_store import DEFAULT_SETTINGS
 from agent_command_tab.snapshot_data_classes import (AgentSessionEntry, ChildProcessEntry, ComputerSnapshot, MonitorEntry,
                                                      WindowEntry, build_tab_identity)
-from agent_command_tab.voice_notifications import (LONGEST_SPOKEN_QUESTION_LENGTH, SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED,
+from agent_command_tab.voice_notifications import (SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED,
                                                    PendingVoiceAnnouncement, VoiceAnnouncementSpeaker,
                                                    add_announcements_of_state_changes, build_agent_session_entries_by_tab_identity,
                                                    build_announcement_text, build_commands_that_speak,
@@ -178,20 +178,11 @@ class AnnouncementTextTests(unittest.TestCase):
     def test_what_is_said(self):
         self.assertEqual(build_announcement_text(make_entry("1", "done", "Planning"), "finished"),
                          "The Planning session has finished")
-        self.assertEqual(build_announcement_text(make_entry("1", "asking", "Planning", question_text="Which color?"), "question"),
-                         "The Planning session has a question: Which color?")
         self.assertEqual(build_announcement_text(
             make_entry("1", "asking", "Planning", tool_the_permission_prompt_is_for="mcp__plugin_exa_exa__web_fetch_exa"),
             "question"), "The Planning session is asking for permission to use web fetch exa")
         self.assertEqual(build_announcement_text(make_entry("1", "asking", "Planning"), "question"),
                          "The Planning session has a question")
-
-    def test_a_long_question_is_cut_at_a_space(self):
-        long_question = "word " * 200
-        text = build_announcement_text(make_entry("1", "asking", "Planning", question_text=long_question), "question")
-        spoken_question = text.split(": ", 1)[1]
-        self.assertLessEqual(len(spoken_question), LONGEST_SPOKEN_QUESTION_LENGTH)
-        self.assertTrue(spoken_question.endswith("word"))
 
     def test_tool_names(self):
         self.assertEqual(make_tool_name_speakable("Bash"), "Bash")
@@ -223,15 +214,14 @@ class AppControllerVoiceNotificationsTests(unittest.TestCase):
         with unittest.mock.patch("agent_command_tab.app_controller.AppHelper.callLater") as call_later:
             self.deliver(app_controller, make_snapshot(make_entry("1", "working", "Planning")), NOW)
             self.assertEqual(call_later.call_count, 0)
-            self.deliver(app_controller, make_snapshot(make_entry("1", "asking", "Planning", question_text="Which color?")), NOW + 1)
+            self.deliver(app_controller, make_snapshot(make_entry("1", "asking", "Planning")), NOW + 1)
             self.assertEqual(call_later.call_args.args,
                              (SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED + 0.1, app_controller.speak_voice_announcements_that_are_due))
         self.speak_what_is_due(app_controller, NOW + 2)  # too soon
         self.assertEqual(app_controller.voice_announcement_speaker.speak.call_count, 0)
         self.speak_what_is_due(app_controller, NOW + 1 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)
         self.list_controller.note_voice_notification.assert_called_once_with(tab("1"), NOW + 1 + SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED)
-        app_controller.voice_announcement_speaker.speak.assert_called_once_with(
-            "The Planning session has a question: Which color?", "af_heart")
+        app_controller.voice_announcement_speaker.speak.assert_called_once_with("The Planning session has a question", "af_heart")
         self.assertEqual(app_controller.pending_voice_announcements, [])
         app_controller.settings_changed.assert_not_called()
 

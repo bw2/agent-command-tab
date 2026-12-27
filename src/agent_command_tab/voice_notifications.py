@@ -27,8 +27,6 @@ SECONDS_A_STATE_HOLDS_BEFORE_IT_IS_ANNOUNCED = 3
 SAY_COMMAND_PATH = "/usr/bin/say"
 # A speaking command that runs longer than this for each text it speaks is stopped (a stuck audio device).
 SECONDS_A_SPEAKING_COMMAND_MAY_RUN_PER_TEXT = 60
-# A longer question is cut at a space before this many characters, so one announcement doesn't go on for a minute.
-LONGEST_SPOKEN_QUESTION_LENGTH = 300
 # An MCP server's tool is named "mcp__<server>__<tool>"; only the tool's part is spoken.
 MCP_TOOL_NAME_PREFIX = "mcp__"
 
@@ -206,25 +204,14 @@ def make_tool_name_speakable(tool_name):
     return tool_name.replace("_", " ").strip()
 
 
-def shorten_question_for_speaking(question_text):
-    """Returns the question, cut at the last space before LONGEST_SPOKEN_QUESTION_LENGTH characters when longer."""
-    if len(question_text) <= LONGEST_SPOKEN_QUESTION_LENGTH:
-        return question_text
-    shortened_text = question_text[:LONGEST_SPOKEN_QUESTION_LENGTH]
-    return shortened_text[:shortened_text.rfind(" ")] if " " in shortened_text else shortened_text
-
-
 def build_announcement_text(agent_session_entry, kind):
     """Returns what is said for the agent session: for "finished", "The <name> session has
-    finished"; for "question", "The <name> session has a question: <its first question>" when
-    the question is known (AgentSessionEntry.question_text), else "The <name> session is asking
-    for permission to use <tool>" when that tool is known, else "The <name> session has a
-    question". The name is the tab row's (its tab's title)."""
+    finished"; for "question", "The <name> session is asking for permission to use <tool>" when
+    the tool a permission prompt is for is known, else "The <name> session has a question" (a
+    question's own text isn't read out). The name is the tab row's (its tab's title)."""
     name = agent_session_entry.tab_title.strip() or agent_session_entry.agent_tool_name or "agent"
     if kind == "finished":
         return f"The {name} session has finished"
-    if agent_session_entry.question_text:
-        return f"The {name} session has a question: {shorten_question_for_speaking(agent_session_entry.question_text)}"
     if agent_session_entry.tool_the_permission_prompt_is_for:
         return (f"The {name} session is asking for permission to use "
                 f"{make_tool_name_speakable(agent_session_entry.tool_the_permission_prompt_is_for)}")

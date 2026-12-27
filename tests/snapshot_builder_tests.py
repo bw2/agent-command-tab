@@ -250,20 +250,17 @@ class BuildComputerSnapshotTests(unittest.TestCase):
                          ("pytest", 990.0, "running pytest"))
         self.assertEqual(build_the_one_entry("idle", {"open_tool_call": subagent_call}).running_tool_name, "")
 
-    def test_an_asking_session_names_its_question_or_the_tool_it_asks_permission_for(self):
-        def find_what_it_asks(open_tool_call, status="waiting", command_line="claude"):
-            entry = build_the_one_entry(status, {"open_tool_call": dict(
-                {"open_tool_started_at": 990.0, "open_tool_question_text": ""}, **open_tool_call)}, command_line)
-            return entry.question_text, entry.tool_the_permission_prompt_is_for
-        self.assertEqual(find_what_it_asks({"open_tool_name": "AskUserQuestion", "open_tool_question_text": "Which color?"}),
-                         ("Which color?", ""))
-        self.assertEqual(find_what_it_asks({"open_tool_name": "Bash"}), ("", "Bash"))
-        # A subagent's prompt is for a call of its own; a question whose text couldn't be read names no tool.
+    def test_an_asking_session_names_the_tool_it_asks_permission_for(self):
+        def find_tool_it_asks_permission_for(open_tool_name, status="waiting", command_line="claude"):
+            return build_the_one_entry(status, {"open_tool_call": {"open_tool_name": open_tool_name, "open_tool_started_at": 990.0}},
+                                       command_line).tool_the_permission_prompt_is_for
+        self.assertEqual(find_tool_it_asks_permission_for("Bash"), "Bash")
+        # A subagent's prompt is for a call of its own, and a question asks for no permission.
         for open_tool_name in ("Agent", "Task", "AskUserQuestion"):
-            self.assertEqual(find_what_it_asks({"open_tool_name": open_tool_name}), ("", ""), open_tool_name)
-        self.assertEqual(find_what_it_asks({"open_tool_name": "Bash"}, status="working"), ("", ""))  # not asking
+            self.assertEqual(find_tool_it_asks_permission_for(open_tool_name), "", open_tool_name)
+        self.assertEqual(find_tool_it_asks_permission_for("Bash", status="working"), "")  # not asking
         # Codex's open calls aren't known to be what its prompts ask about.
-        self.assertEqual(find_what_it_asks({"open_tool_name": "exec"}, command_line="codex"), ("", ""))
+        self.assertEqual(find_tool_it_asks_permission_for("exec", command_line="codex"), "")
 
     def test_the_snapshot_lists_every_open_tab_also_those_without_an_agent_by_a_name_no_later_tab_gets(self):
         tmux_window = dict(make_gathered_window("$1", [make_tab("@0", "claude", status="idle")], "tmux"), server_started_at="1797878943")

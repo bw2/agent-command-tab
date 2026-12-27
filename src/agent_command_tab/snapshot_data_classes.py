@@ -16,7 +16,7 @@ AGENT_SESSION_ENTRY_DEFAULTS_BY_OPTIONAL_FIELD = {
     "running_tool_name": "", "running_tool_started_at": None, "context_tokens": None, "started_at": None,
     "memory_bytes": None, "cpu_percent": None, "slash_commands": (), "is_paused_with_the_processes_below_it": False,
     "child_processes": (), "can_be_paused_while_it_runs": True, "turns_run_outside_the_tab": False,
-    "last_message_at": None, "question_text": "", "tool_the_permission_prompt_is_for": "", "tab_identity": "",
+    "last_message_at": None, "tool_the_permission_prompt_is_for": "", "tab_identity": "",
 }
 AgentSessionEntry = collections.namedtuple(
     "AgentSessionEntry",
@@ -54,10 +54,10 @@ AgentSessionEntry.__doc__ = ("One terminal tab (an iTerm2 tab, or a tmux window)
                              "last_message_at is when the last message of its conversation was written, by its "
                              "conversation file (last_message_time_reading), or None when that isn't known; the "
                              "Last Msg column counts from it (find_last_message_time_unless_the_agent_is_working). "
-                             "While the session is \"asking\", question_text is the first question it asks (Claude "
-                             "Code's AskUserQuestion tool), and tool_the_permission_prompt_is_for the tool it asks "
-                             "permission to use (\"Bash\"), each \"\" when unknown or for another kind of asking "
-                             "(snapshot_builder.find_what_an_asking_agent_asks); a voice notification reads them out. "
+                             "While the session is \"asking\" for permission, tool_the_permission_prompt_is_for is the "
+                             "tool it asks permission to use (\"Bash\"), \"\" when unknown or for a question "
+                             "(snapshot_builder.find_tool_an_asking_agent_asks_permission_for); a voice notification "
+                             "names it. "
                              "tab_identity names the tab for good (build_tab_identity), for a setting kept for it.")
 
 ChildProcessEntry = collections.namedtuple(
